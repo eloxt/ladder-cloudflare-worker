@@ -13,5 +13,6 @@ export interface AppConfig {
 	tailscaleAdmiralAuthKey: string;
 	clashTemplate: string;
 	singBoxTemplate: string;
+	singBoxSelectorTags: string[];
 	updatedAt: string | null;
 }

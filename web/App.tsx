@@ -176,6 +176,21 @@ export default function App() {
 								<button className={template === 'clash' ? 'active' : ''} type="button" role="tab" aria-selected={template === 'clash'} onClick={() => setTemplate('clash')}>Clash YAML</button>
 								<button className={template === 'singbox' ? 'active' : ''} type="button" role="tab" aria-selected={template === 'singbox'} onClick={() => setTemplate('singbox')}>sing-box JSON</button>
 							</div>
+							{template === 'singbox' && (
+								<div className="selector-tags">
+									<label htmlFor="singbox-selector-tags">额外代理分组</label>
+									<textarea
+										id="singbox-selector-tags"
+										className="field"
+										rows={4}
+										spellCheck={false}
+										aria-describedby="singbox-selector-tags-help"
+										value={config.singBoxSelectorTags.join('\n')}
+										onChange={(event) => update({ singBoxSelectorTags: event.target.value.split('\n') })}
+									/>
+									<p id="singbox-selector-tags-help" className="field-help">Proxy 固定保留，无需填写。其他分组每行一个，留空则只生成 Proxy。修改名称时请同步调整模板中的引用。</p>
+								</div>
+							)}
 							<Suspense fallback={<div className="code-editor-loading">正在加载编辑器…</div>}>
 								{template === 'clash' ? (
 									<CodeEditor

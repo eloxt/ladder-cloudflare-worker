@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import YAML from 'js-yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
@@ -10,6 +11,7 @@ interface ConfigFixture {
 	extraNodes?: string;
 	clashTemplate?: string;
 	singBoxTemplate?: string;
+	singBoxSelectorTags?: string[];
 }
 
 function createEnv(fixture: ConfigFixture = {}): WorkerEnv {
@@ -33,6 +35,7 @@ function createEnv(fixture: ConfigFixture = {}): WorkerEnv {
 					clash_template: fixture.clashTemplate || 'proxies: []\n',
 					sing_box_template:
 						fixture.singBoxTemplate || JSON.stringify({ endpoints: [], inbounds: [], route: { rules: [] }, outbounds: [] }),
+					sing_box_selector_tags: JSON.stringify(fixture.singBoxSelectorTags ?? ['Speedtest', 'AI', 'Telegram']),
 					updated_at: '2026-09-04T00:00:00.000Z',
 				}),
 				bind: () => ({ run: async () => ({ success: true }) }),
@@ -194,6 +197,79 @@ describe('parseConfig via clash endpoint', () => {
 	});
 });
 
+describe('daed subscription', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('exports enabled providers and extra nodes with URI escaping and no separators', async () => {
+		const fetchMock = vi.fn(async () => new Response(YAML.dump({ proxies: [
+			{ name: '香港 WS', type: 'trojan', server: 'hk.example.com', port: 443, password: 'p@ss:/?#密码', sni: 'tls.example.com',
+				network: 'ws', 'ws-opts': { path: '/ws?ed=2048', headers: { Host: 'ws.example.com' } }, 'skip-cert-verify': true },
+		] })));
+		vi.stubGlobal('fetch', fetchMock);
+		const response = await worker.fetch(new Request('https://example.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75'), createEnv({
+			providers: [
+				{ id: 'enabled', name: '启用', url: 'https://provider.example.test/enabled', enabled: true },
+				{ id: 'disabled', name: '停用', url: 'https://provider.example.test/disabled', enabled: false },
+			],
+			extraNodes: YAML.dump({ proxies: [
+				{ name: '日本 Reality', type: 'vless', server: '2001:db8::1', port: 443, uuid: '11111111-1111-4111-8111-111111111111',
+					tls: true, servername: 'reality.example.com', flow: 'xtls-rprx-vision', 'client-fingerprint': 'chrome',
+					'reality-opts': { 'public-key': 'example-key', 'short-id': 'abcd' } },
+			] }),
+		}));
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Content-Type')).toBe('text/plain;charset=utf-8');
+		expect(response.headers.get('Cache-Control')).toBe('no-store');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock.mock.calls[0][0]).toBe('https://provider.example.test/enabled');
+		const links = Buffer.from(await response.text(), 'base64').toString('utf8').split('\n');
+		expect(links).toHaveLength(2);
+		const reality = new URL(links[0]);
+		expect(reality.hostname).toBe('[2001:db8::1]');
+		expect(decodeURIComponent(reality.hash.slice(1))).toBe('🇯🇵 日本 Reality');
+		expect(Object.fromEntries(reality.searchParams)).toMatchObject({ security: 'reality', sni: 'reality.example.com', pbk: 'example-key', sid: 'abcd', fp: 'chrome', flow: 'xtls-rprx-vision' });
+		const trojan = new URL(links[1]);
+		expect(decodeURIComponent(trojan.username)).toBe('p@ss:/?#密码');
+		expect(Object.fromEntries(trojan.searchParams)).toMatchObject({ type: 'ws', host: 'ws.example.com', path: '/ws?ed=2048', sni: 'tls.example.com', allowInsecure: '1' });
+	});
+
+	it('encodes SS and VMess as UTF-8 and preserves gRPC and AnyTLS options', async () => {
+		const response = await worker.fetch(new Request('https://example.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75'), createEnv({
+			providers: [], extraNodes: YAML.dump({ proxies: [
+				{ name: '日本 SS', type: 'ss', server: 'ss.example.com', port: 8388, cipher: 'aes-128-gcm', password: '密码:@' },
+				{ name: '香港 VMess', type: 'vmess', server: 'vm.example.com', port: 443, uuid: '11111111-1111-4111-8111-111111111111',
+					tls: true, alterId: 0, network: 'grpc', 'grpc-opts': { 'grpc-service-name': '服务/name' }, servername: 'tls.example.com' },
+				{ name: 'AnyTLS', type: 'anytls', server: 'any.example.com', port: 443, password: 'test', sni: 'tls.example.com', 'skip-cert-verify': true },
+				{ name: 'Trojan gRPC', type: 'trojan', server: 'grpc.example.com', port: 443, password: 'test', network: 'grpc', 'grpc-opts': { 'grpc-service-name': 'service/name' } },
+			] }),
+		}));
+		const links = Buffer.from(await response.text(), 'base64').toString('utf8').split('\n');
+		expect(links).toHaveLength(4);
+		expect(Buffer.from(links[0].slice(5).split('@')[0], 'base64').toString('utf8')).toBe('aes-128-gcm:密码:@');
+		expect(JSON.parse(Buffer.from(links[1].slice(8), 'base64').toString('utf8'))).toMatchObject({
+			ps: '🇭🇰 香港 VMess', net: 'grpc', path: '服务/name', tls: 'tls', aid: '0', port: '443', sni: 'tls.example.com',
+		});
+		expect(new URL(links[2]).searchParams.get('insecure')).toBe('1');
+		expect(new URL(links[3]).searchParams.get('serviceName')).toBe('service/name');
+	});
+
+	it('skips unsupported or incomplete nodes and returns an empty subscription', async () => {
+		const response = await worker.fetch(new Request('https://example.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75'), createEnv({
+			providers: [], extraNodes: YAML.dump({ proxies: [
+				{ name: 'unsupported', type: 'wireguard', server: 'example.com', port: 443 },
+				{ name: 'missing password', type: 'trojan', server: 'example.com', port: 443 },
+				{ name: 'unsupported transport', type: 'trojan', server: 'example.com', port: 443, password: 'test', network: 'h2' },
+				{ name: 'plugin', type: 'ss', server: 'example.com', port: 443, password: 'test', cipher: 'aes-128-gcm', plugin: 'obfs' },
+				{ name: 'legacy', type: 'vmess', server: 'example.com', port: 443, uuid: 'id', alterId: 64 },
+				{ name: 'insecure VLESS', type: 'vless', server: 'example.com', port: 443, uuid: 'id', 'skip-cert-verify': true },
+				{ name: 'custom header', type: 'trojan', server: 'example.com', port: 443, password: 'test', network: 'ws', 'ws-opts': { headers: { Authorization: 'test' } } },
+			] }),
+		}));
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe('');
+	});
+});
+
 describe('admin configuration', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -260,6 +336,7 @@ describe('admin configuration', () => {
 					tailscaleAuthKey: 'saved-tailscale-key',
 					tailscaleAdmiralAuthKey: 'saved-admiral-key',
 					clashTemplate: 'mode: rule\nproxies: []\n',
+					singBoxSelectorTags: [' Proxy ', ' Media ', 'Media', ''],
 					singBoxTemplate: JSON.stringify({ endpoints: [], inbounds: [], outbounds: [], route: { rules: [] } }),
 				}),
 			}),
@@ -267,6 +344,7 @@ describe('admin configuration', () => {
 		);
 		const saved = (await response.json()) as {
 			providers: unknown[];
+			singBoxSelectorTags: string[];
 			tailscaleAuthKey: string;
 			tailscaleAdmiralAuthKey: string;
 			updatedAt: string;
@@ -274,6 +352,7 @@ describe('admin configuration', () => {
 
 		expect(response.status).toBe(200);
 		expect(saved.providers).toHaveLength(1);
+		expect(saved.singBoxSelectorTags).toEqual(['Media']);
 		expect(saved.tailscaleAuthKey).toBe('saved-tailscale-key');
 		expect(saved.tailscaleAdmiralAuthKey).toBe('saved-admiral-key');
 		expect(saved.updatedAt).toMatch(/^2026-/);
@@ -289,6 +368,22 @@ describe('admin configuration', () => {
 });
 
 describe('sing-box conversion', () => {
+	it.each([
+		{ tags: undefined, expected: ['Proxy', 'Speedtest', 'AI', 'Telegram'] },
+		{ tags: [], expected: ['Proxy'] },
+		{ tags: ['Media', 'Gaming', 'Proxy', 'Media'], expected: ['Proxy', 'Media', 'Gaming'] },
+	])('generates configured selectors with a fixed Proxy: $expected', async ({ tags, expected }) => {
+		const response = await worker.fetch(
+			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad'),
+			createEnv({ providers: [], singBoxSelectorTags: tags }),
+		);
+		const result = await response.json() as { outbounds: { type: string; tag: string; outbounds?: string[] }[] };
+		expect(response.status).toBe(200);
+		const selectors = result.outbounds.filter((outbound) => outbound.type === 'selector');
+		expect(selectors.map((outbound) => outbound.tag)).toEqual(expected);
+		for (const selector of selectors) expect(selector.outbounds).toEqual(['direct', '---自建节点---']);
+	});
+
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();

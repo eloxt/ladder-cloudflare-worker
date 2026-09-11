@@ -105,7 +105,7 @@ async function loadProviderNodes(provider: ProviderConfig): Promise<ProviderResu
 	};
 }
 
-export async function parseConfig(providerConfigs: ProviderConfig[], extraNodes: string, addExtra = true): Promise<ProxyNode[]> {
+export async function parseConfig(providerConfigs: ProviderConfig[], extraNodes: string, addExtra = true, addSeparators = true): Promise<ProxyNode[]> {
 	const proxies: ProxyNode[] = [];
 
 	if (addExtra) {
@@ -117,12 +117,13 @@ export async function parseConfig(providerConfigs: ProviderConfig[], extraNodes:
 			}
 		}
 
-		proxies.push(createSeparator('---自建节点---'));
+		if (addSeparators) proxies.push(createSeparator('---自建节点---'));
 	}
 
 	const providerResults = await Promise.all(providerConfigs.filter((provider) => provider.enabled).map(loadProviderNodes));
 	for (const group of providerResults.filter((group) => group.nodes.length > 0)) {
-		proxies.push(...group.nodes, createSeparator(buildProviderSeparatorName(group.name, group.subscriptionUserinfo)));
+		proxies.push(...group.nodes);
+		if (addSeparators) proxies.push(createSeparator(buildProviderSeparatorName(group.name, group.subscriptionUserinfo)));
 	}
 
 	return proxies;

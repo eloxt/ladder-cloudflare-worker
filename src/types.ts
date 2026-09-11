@@ -23,6 +23,7 @@ export interface AppConfig {
 	tailscaleAdmiralAuthKey: string;
 	clashTemplate: string;
 	singBoxTemplate: string;
+	singBoxSelectorTags: string[];
 	updatedAt: string | null;
 }
 
@@ -41,6 +42,8 @@ export interface ProxyNode {
 	'ws-opts'?: {
 		path?: string;
 		headers?: Record<string, string>;
+		'max-early-data'?: number;
+		'early-data-header-name'?: string;
 	};
 	'grpc-opts'?: {
 		'grpc-service-name'?: string;

@@ -1,6 +1,8 @@
 import YAML from 'js-yaml';
 import type { AppConfig, Env, ProviderConfig } from './types';
 
+const defaultSingBoxSelectorTags = ['Speedtest', 'AI', 'Telegram'];
+
 const defaultClashTemplate = 'proxies: []\n';
 const defaultSingBoxTemplate = JSON.stringify({ endpoints: [], inbounds: [], outbounds: [], route: { rules: [] } }, null, 2);
 
@@ -11,12 +13,13 @@ interface ConfigRow {
 	tailscale_admiral_auth_key: string;
 	clash_template: string;
 	sing_box_template: string;
+	sing_box_selector_tags: string;
 	updated_at: string;
 }
 
 export async function loadConfig(env: Env): Promise<AppConfig> {
 	const row = await env.DB.prepare(
-		'SELECT providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, clash_template, sing_box_template, updated_at FROM app_config WHERE id = 1',
+		'SELECT providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, clash_template, sing_box_template, sing_box_selector_tags, updated_at FROM app_config WHERE id = 1',
 	).first<ConfigRow>();
 	if (!row) {
 		return {
@@ -26,6 +29,7 @@ export async function loadConfig(env: Env): Promise<AppConfig> {
 			tailscaleAdmiralAuthKey: '',
 			clashTemplate: defaultClashTemplate,
 			singBoxTemplate: defaultSingBoxTemplate,
+			singBoxSelectorTags: [...defaultSingBoxSelectorTags],
 			updatedAt: null,
 		};
 	}
@@ -39,6 +43,7 @@ export async function loadConfig(env: Env): Promise<AppConfig> {
 		tailscaleAdmiralAuthKey: row.tailscale_admiral_auth_key,
 		clashTemplate: row.clash_template,
 		singBoxTemplate: row.sing_box_template,
+		singBoxSelectorTags: JSON.parse(row.sing_box_selector_tags),
 		updatedAt: row.updated_at,
 	};
 }
@@ -88,6 +93,13 @@ export function validateConfig(value: unknown): AppConfig {
 	if (!Array.isArray(singBox.outbounds) || !Array.isArray(singBox.inbounds) || !Array.isArray(singBox.endpoints)) {
 		throw new Error('sing-box 模板必须包含 inbounds、outbounds 和 endpoints 数组');
 	}
+	const selectorTags = input.singBoxSelectorTags ?? defaultSingBoxSelectorTags;
+	if (!Array.isArray(selectorTags) || selectorTags.some((tag) => typeof tag !== 'string')) {
+		throw new Error('sing-box 代理分组必须是名称数组');
+	}
+	const singBoxSelectorTags = [...new Set(selectorTags.map((tag) => tag.trim()).filter((tag) => tag && tag !== 'Proxy'))];
+	const reservedTags = new Set(['direct', ...singBox.outbounds.map((outbound: any) => outbound?.tag), ...singBox.endpoints.map((endpoint: any) => endpoint?.tag)]);
+	if (singBoxSelectorTags.some((tag) => reservedTags.has(tag))) throw new Error('sing-box 代理分组不能与 direct 或模板中的出站、端点名称重复');
 	const route = singBox.route as { rules?: unknown } | undefined;
 	if (!route || !Array.isArray(route.rules)) throw new Error('sing-box 模板必须包含 route.rules 数组');
 	return {
@@ -97,6 +109,7 @@ export function validateConfig(value: unknown): AppConfig {
 		tailscaleAdmiralAuthKey,
 		clashTemplate: input.clashTemplate,
 		singBoxTemplate: input.singBoxTemplate,
+		singBoxSelectorTags,
 		updatedAt: null,
 	};
 }
@@ -104,11 +117,11 @@ export function validateConfig(value: unknown): AppConfig {
 export async function saveConfig(env: Env, config: AppConfig): Promise<AppConfig> {
 	const updatedAt = new Date().toISOString();
 	await env.DB.prepare(
-		`INSERT INTO app_config (id, providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, clash_template, sing_box_template, updated_at)
-		 VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO app_config (id, providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, clash_template, sing_box_template, sing_box_selector_tags, updated_at)
+		 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET providers = excluded.providers, extra_nodes = excluded.extra_nodes,
 		 tailscale_auth_key = excluded.tailscale_auth_key, tailscale_admiral_auth_key = excluded.tailscale_admiral_auth_key,
-		 clash_template = excluded.clash_template, sing_box_template = excluded.sing_box_template, updated_at = excluded.updated_at`,
+		 clash_template = excluded.clash_template, sing_box_template = excluded.sing_box_template, sing_box_selector_tags = excluded.sing_box_selector_tags, updated_at = excluded.updated_at`,
 	)
 		.bind(
 			JSON.stringify(config.providers),
@@ -117,6 +130,7 @@ export async function saveConfig(env: Env, config: AppConfig): Promise<AppConfig
 			config.tailscaleAdmiralAuthKey,
 			config.clashTemplate,
 			config.singBoxTemplate,
+			JSON.stringify(config.singBoxSelectorTags),
 			updatedAt,
 		)
 		.run();

@@ -137,3 +137,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 	.save-state { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 	.toast { right: 20px; bottom: 82px; }
 }
+
+.selector-tags { margin-bottom: 24px; }
+.selector-tags > label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
+.selector-tags textarea { resize: vertical; }
