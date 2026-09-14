@@ -73,7 +73,7 @@ export async function handleSingBox(env: Env, device?: string, isAdmiral = false
 		template.outbounds.push(outbound);
 		outboundTags.push(outbound.tag);
 	}
-	template.outbounds.push({ type: 'direct', tag: 'direct' });
+	template.outbounds.push({ type: 'direct', tag: 'direct', domain_resolver: 'local' });
 	for (const tag of new Set(['Proxy', ...config.singBoxSelectorTags])) {
 		template.outbounds.push({ tag, type: 'selector', outbounds: outboundTags, interrupt_exist_connections: true });
 	}

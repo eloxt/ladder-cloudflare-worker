@@ -96,9 +96,7 @@ export async function handleSurge(env: Env): Promise<Response> {
 export async function handleClash(env: Env): Promise<Response> {
 	const config = await loadConfig(env);
 	const proxies = await parseConfig(config.providers, config.extraNodes);
-	const template = YAML.load(config.clashTemplate) as Record<string, unknown>;
-	template.proxies = proxies;
-	return new Response(YAML.dump(template), {
+	return new Response(YAML.dump({ proxies }), {
 		headers: { 'Content-Type': 'text/plain;charset=utf-8' },
 	});
 }
