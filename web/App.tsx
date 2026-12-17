@@ -159,12 +159,14 @@ export default function App() {
 					{panel === 'tailscale' && (
 						<div>
 							<h1>Tailscale</h1>
-							<p className="lead">配置设备加入 Tailnet 时使用的默认 Auth key。</p>
+							<p className="lead">管理 Tailnet Auth key、通用网段与各设备的能力配置（Subnet Route、路由模式、内网 DNS 与本地代理网关）。</p>
 							<TailscaleEditor
 								authKey={config.tailscaleAuthKey}
 								admiralAuthKey={config.tailscaleAdmiralAuthKey}
+								tailscaleConfig={config.tailscaleConfig}
 								onAuthKeyChange={(tailscaleAuthKey) => update({ tailscaleAuthKey })}
 								onAdmiralAuthKeyChange={(tailscaleAdmiralAuthKey) => update({ tailscaleAdmiralAuthKey })}
+								onTailscaleConfigChange={(tailscaleConfig) => update({ tailscaleConfig })}
 							/>
 						</div>
 					)}

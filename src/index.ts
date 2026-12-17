@@ -21,11 +21,16 @@ export default {
 		if (path === paths.clash) return handleClash(env);
 		if (path === paths.clashTemplate) return handleClashTemplate(env);
 		if (path === paths.singBox) return handleSingBox(env);
-		if (path === `${paths.singBox}/mac`) return handleSingBox(env, 'eloxts-macbook-pro');
-		if (path === `${paths.singBox}/iphone`) return handleSingBox(env, 'eloxts-iphone');
-		if (path === `${paths.singBox}/ipad`) return handleSingBox(env, 'eloxts-ipad');
-		if (path === `${paths.singBox}/wrt`) return handleSingBox(env, 'wrt');
-		if (path.startsWith(paths.admiral)) return handleSingBox(env, path.slice(paths.admiral.length), true);
+		if (path.startsWith(`${paths.singBox}/`)) {
+			const slug = path.slice(paths.singBox.length + 1);
+			if (!slug || slug.includes('/')) return new Response('Not Found', { status: 404 });
+			return handleSingBox(env, slug);
+		}
+		if (path.startsWith(paths.admiral)) {
+			const device = path.slice(paths.admiral.length);
+			if (!device || device.includes('/')) return new Response('Not Found', { status: 404 });
+			return handleSingBox(env, device, true);
+		}
 		return new Response('Not Found', { status: 404 });
 	},
 };

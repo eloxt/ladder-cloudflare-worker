@@ -141,3 +141,35 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .selector-tags { margin-bottom: 24px; }
 .selector-tags > label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
 .selector-tags textarea { resize: vertical; }
+
+.ts-section + .ts-section { margin-top: 40px; padding-top: 36px; border-top: 1px solid var(--line); }
+.ts-section h2 { margin: 0 0 18px; font-size: 18px; font-weight: 560; letter-spacing: -.015em; }
+.ts-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.ts-section-head h2 { margin-bottom: 0; }
+.ts-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.ts-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.ts-field label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 500; color: var(--ink-secondary); }
+.mono-textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; }
+.device-list { display: flex; flex-direction: column; gap: 12px; }
+.device-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.device-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; }
+.device-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
+.device-title strong { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 14px; }
+.device-hostname { color: var(--ink-tertiary); font-size: 13px; }
+.device-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge { padding: 2px 8px; border-radius: 999px; background: var(--fill); color: var(--ink-secondary); font-size: 12px; }
+.badge.muted { opacity: .65; }
+.device-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.device-body { display: flex; flex-direction: column; gap: 16px; padding: 16px; border-top: 1px solid var(--line); }
+.ts-toggles { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+.checkbox-pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; cursor: pointer; }
+.checkbox-pill input { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); }
+.local-proxy-box { padding: 14px; border-radius: 8px; background: var(--fill); }
+.local-proxy-fields { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; }
+.local-proxy-fields .field { background: #fff; }
+
+@media (max-width: 720px) {
+	.ts-grid-2, .ts-grid-3 { grid-template-columns: 1fr; }
+	.ts-section-head { flex-direction: column; }
+	.device-summary { align-items: flex-start; flex-direction: column; }
+}

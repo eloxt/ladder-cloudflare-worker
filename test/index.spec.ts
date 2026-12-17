@@ -1,8 +1,9 @@
 import { Buffer } from 'node:buffer';
 import YAML from 'js-yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultTailscaleConfig } from '../src/config';
 import worker from '../src/index';
-import type { ProviderConfig } from '../src/types';
+import type { ProviderConfig, TailscaleConfig } from '../src/types';
 
 type WorkerEnv = Parameters<typeof worker.fetch>[1];
 
@@ -12,6 +13,7 @@ interface ConfigFixture {
 	clashTemplate?: string;
 	singBoxTemplate?: string;
 	singBoxSelectorTags?: string[];
+	tailscaleConfig?: TailscaleConfig;
 }
 
 function createEnv(fixture: ConfigFixture = {}): WorkerEnv {
@@ -32,6 +34,7 @@ function createEnv(fixture: ConfigFixture = {}): WorkerEnv {
 					extra_nodes: fixture.extraNodes || 'proxies: []\n',
 					tailscale_auth_key: 'database-tailscale-key',
 					tailscale_admiral_auth_key: 'database-admiral-key',
+					tailscale_config: fixture.tailscaleConfig ? JSON.stringify(fixture.tailscaleConfig) : '',
 					clash_template: fixture.clashTemplate || 'proxies: []\n',
 					sing_box_template:
 						fixture.singBoxTemplate || JSON.stringify({ endpoints: [], inbounds: [], route: { rules: [] }, outbounds: [] }),
@@ -335,6 +338,7 @@ describe('admin configuration', () => {
 					extraNodes: 'proxies: []\n',
 					tailscaleAuthKey: 'saved-tailscale-key',
 					tailscaleAdmiralAuthKey: 'saved-admiral-key',
+					tailscaleConfig: createDefaultTailscaleConfig(),
 					clashTemplate: 'mode: rule\nproxies: []\n',
 					singBoxSelectorTags: [' Proxy ', ' Media ', 'Media', ''],
 					singBoxTemplate: JSON.stringify({ endpoints: [], inbounds: [], outbounds: [], route: { rules: [] } }),
@@ -347,6 +351,7 @@ describe('admin configuration', () => {
 			singBoxSelectorTags: string[];
 			tailscaleAuthKey: string;
 			tailscaleAdmiralAuthKey: string;
+			tailscaleConfig: TailscaleConfig;
 			updatedAt: string;
 		};
 
@@ -355,7 +360,50 @@ describe('admin configuration', () => {
 		expect(saved.singBoxSelectorTags).toEqual(['Media']);
 		expect(saved.tailscaleAuthKey).toBe('saved-tailscale-key');
 		expect(saved.tailscaleAdmiralAuthKey).toBe('saved-admiral-key');
+		expect(saved.tailscaleConfig.devices.map((device) => device.slug)).toEqual(['mac', 'mini', 'iphone', 'ipad', 'wrt']);
 		expect(saved.updatedAt).toMatch(/^2026-/);
+	});
+
+	it('rejects invalid tailscale device config in PUT /admin/api/config', async () => {
+		const env = createEnv();
+		const originHeaders = { Origin: 'https://example.com', 'Content-Type': 'application/json' };
+		const login = await worker.fetch(
+			new Request('https://example.com/admin/api/login', {
+				method: 'POST',
+				headers: originHeaders,
+				body: JSON.stringify({ password: 'test-admin-password' }),
+			}),
+			env,
+		);
+		const badTailscale = createDefaultTailscaleConfig();
+		badTailscale.devices[1].localProxy = {
+			enabled: true,
+			tag: 'ioa-http',
+			port: 12639,
+			fakeIpRange: '',
+			processPathRegex: ['(?i).*iOA.*'],
+			domains: ['oa.hgj.com'],
+			cidrs: [],
+		};
+		const response = await worker.fetch(
+			new Request('https://example.com/admin/api/config', {
+				method: 'PUT',
+				headers: { ...originHeaders, Cookie: login.headers.get('Set-Cookie')! },
+				body: JSON.stringify({
+					providers: [],
+					extraNodes: 'proxies: []\n',
+					tailscaleAuthKey: 'key',
+					tailscaleAdmiralAuthKey: 'admiral-key',
+					tailscaleConfig: badTailscale,
+					clashTemplate: 'proxies: []\n',
+					singBoxSelectorTags: ['AI'],
+					singBoxTemplate: JSON.stringify({ endpoints: [], inbounds: [], outbounds: [], route: { rules: [] } }),
+				}),
+			}),
+			env,
+		);
+		expect(response.status).toBe(400);
+		expect(((await response.json()) as { error: string }).error).toContain('FakeIP');
 	});
 
 	it('rejects malformed session cookies as unauthorized', async () => {
@@ -555,10 +603,18 @@ describe('sing-box conversion', () => {
 		});
 	});
 
-	it('adds a DNS inbound for the OpenWrt sing-box configuration', async () => {
+	it('configures OpenWrt router with auto_redirect, dns-in, Tailscale subnet route and no LAN loop', async () => {
+		const sniff = { action: 'sniff' };
+		const hijackDns = { protocol: 'dns', action: 'hijack-dns' };
+		const global = { clash_mode: 'Global', outbound: 'Proxy' };
 		const env = createEnv({
 			extraNodes: YAML.dump({ proxies: [] }),
-			singBoxTemplate: JSON.stringify({ endpoints: [], inbounds: [{ type: 'tun' }], route: { rules: [] }, outbounds: [] }),
+			singBoxTemplate: JSON.stringify({
+				endpoints: [],
+				inbounds: [{ type: 'tun' }],
+				route: { rules: [sniff, hijackDns, global] },
+				outbounds: [],
+			}),
 		});
 
 		vi.stubGlobal('fetch', vi.fn(async () => new Response(YAML.dump({ proxies: [] }))));
@@ -567,24 +623,199 @@ describe('sing-box conversion', () => {
 			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/wrt'),
 			env,
 		);
-		const config = (await response.json()) as { endpoints: any[]; inbounds: any[] };
+		const config = (await response.json()) as { endpoints: any[]; inbounds: any[]; dns?: any; route: { rules: any[] } };
 
 		expect(response.status).toBe(200);
-		expect(config.endpoints).toEqual([]);
-		expect(config.inbounds).toContainEqual({ type: 'direct', tag: 'dns-in', listen: '::', listen_port: 53 });
+		expect(response.headers.get('Cache-Control')).toBe('no-store');
+		expect(config.inbounds).toEqual([
+			{ type: 'tun', auto_redirect: true },
+			{ type: 'direct', tag: 'dns-in', listen: '::', listen_port: 53 },
+		]);
+		expect(config.endpoints).toEqual([
+			{
+				type: 'tailscale',
+				tag: 'tailscale',
+				auth_key: 'database-tailscale-key',
+				hostname: 'wrt-sing-box',
+				accept_routes: true,
+				advertise_routes: ['10.1.1.0/24'],
+			},
+		]);
+		expect(config.route.rules).toEqual([
+			sniff,
+			hijackDns,
+			{ ip_cidr: ['10.1.1.0/24'], outbound: 'direct' },
+			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
+			{ domain_suffix: ['hgj.net', 'hgj.com'], action: 'resolve', server: 'tailscale-dns', strategy: 'prefer_ipv4' },
+			{
+				ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.10.0/24', '150.158.238.250/32'],
+				outbound: 'tailscale',
+			},
+			global,
+		]);
+		expect(config.dns).toEqual({
+			servers: [
+				{ type: 'local', tag: 'local' },
+				{ type: 'tailscale', tag: 'tailscale-dns', endpoint: 'tailscale' },
+			],
+			rules: [{ preferred_by: 'tailscale-dns', action: 'route', server: 'tailscale-dns' }],
+		});
 	});
 
-	it('uses the Tailscale keys stored in D1 for standard and Admiral devices', async () => {
+	it('configures corp gateway (mini) with subnet routes, internal DNS without Split DNS loop, iOA proxy and API lockdown', async () => {
 		vi.stubGlobal('fetch', vi.fn(async () => new Response(YAML.dump({ proxies: [] }))));
-		const env = createEnv();
+		const sniff = { action: 'sniff' };
+		const hijackDns = { protocol: 'dns', action: 'hijack-dns' };
+		const global = { clash_mode: 'Global', outbound: 'Proxy' };
+		const localDns = { type: 'local', tag: 'local' };
+		const fakeIpRule = { query_type: ['A', 'AAAA'], server: 'fake-ip-dns-server' };
+
+		const tailscaleConfig = createDefaultTailscaleConfig();
+		const mini = tailscaleConfig.devices.find((device) => device.slug === 'mini')!;
+		mini.localProxy = {
+			enabled: true,
+			tag: 'ioa-http',
+			port: 12639,
+			fakeIpRange: '10.254.0.0/16',
+			processPathRegex: ['(?i).*iOA.*'],
+			domains: ['oa.hgj.com', 'core.hgj.net'],
+			cidrs: ['10.88.0.0/16'],
+		};
+
+		const env = createEnv({
+			providers: [],
+			tailscaleConfig,
+			singBoxTemplate: JSON.stringify({
+				endpoints: [],
+				inbounds: [{ type: 'tun' }],
+				outbounds: [],
+				route: { rules: [sniff, hijackDns, global] },
+				dns: {
+					servers: [localDns, { type: 'fakeip', tag: 'fake-ip-dns-server', inet4_range: '198.18.0.0/15' }],
+					rules: [fakeIpRule],
+					final: 'local',
+				},
+				services: [{ type: 'api', listen: '0.0.0.0', listen_port: 51972 }],
+			}),
+		});
+
+		const response = await worker.fetch(
+			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/mini'),
+			env,
+		);
+		const config = (await response.json()) as any;
+
+		expect(response.status).toBe(200);
+		expect(config.services).toEqual([{ type: 'api', listen: '127.0.0.1', listen_port: 51972 }]);
+		expect(config.endpoints).toEqual([
+			{
+				type: 'tailscale',
+				tag: 'tailscale',
+				auth_key: 'database-tailscale-key',
+				hostname: 'zanes-mac-nini-sing-box',
+				accept_routes: true,
+				advertise_routes: ['10.10.10.0/24', '150.158.238.250/32', '10.254.0.0/16'],
+			},
+		]);
+		expect(config.outbounds).toContainEqual({
+			type: 'http',
+			tag: 'ioa-http',
+			server: '127.0.0.1',
+			server_port: 12639,
+		});
+		const proxySelector = config.outbounds.find((outbound: any) => outbound.tag === 'Proxy');
+		expect(proxySelector.outbounds).not.toContain('ioa-http');
+
+		expect(config.dns.servers).toEqual([
+			localDns,
+			{ type: 'fakeip', tag: 'fake-ip-dns-server', inet4_range: '10.254.0.0/16' },
+			{ type: 'tailscale', tag: 'tailscale-dns', endpoint: 'tailscale' },
+		]);
+		expect(config.dns.rules).toEqual([
+			{ process_path_regex: ['(?i).*iOA.*'], action: 'route', server: 'local' },
+			{ domain_suffix: ['oa.hgj.com', 'core.hgj.net'], query_type: ['A'], action: 'route', server: 'fake-ip-dns-server', rewrite_ttl: 1 },
+			{ domain_suffix: ['oa.hgj.com', 'core.hgj.net'], query_type: ['AAAA'], action: 'predefined', rcode: 'NOERROR' },
+			{ domain_suffix: ['hgj.net', 'hgj.com'], action: 'route', server: 'local' },
+			{ preferred_by: 'tailscale-dns', action: 'route', server: 'tailscale-dns' },
+			fakeIpRule,
+		]);
+		expect(config.route.rules).toEqual([
+			sniff,
+			hijackDns,
+			{ process_path_regex: ['(?i).*iOA.*'], outbound: 'direct' },
+			{ inbound: ['tailscale'], port: [12639], action: 'route', outbound: 'direct', override_address: '127.0.0.1' },
+			{ domain_suffix: ['oa.hgj.com', 'core.hgj.net'], outbound: 'ioa-http' },
+			{ ip_cidr: ['10.88.0.0/16'], outbound: 'ioa-http' },
+			{ ip_cidr: ['10.10.10.0/24', '150.158.238.250/32'], outbound: 'direct' },
+			{ type: 'logical', mode: 'and', rules: [{ ip_cidr: '10.1.1.0/24' }, { wifi_ssid: 'Eloxt' }], outbound: 'direct' },
+			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
+			{ ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.1.1.0/24'], outbound: 'tailscale' },
+			global,
+		]);
+
+		// Verify client (mac) automatically receives mini's advertised CIDRs + FakeIP range without preferred_by route trap
+		const macResponse = await worker.fetch(
+			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/mac'),
+			env,
+		);
+		const macConfig = (await macResponse.json()) as any;
+		expect(macResponse.status).toBe(200);
+		expect(macConfig.route.rules).toEqual([
+			sniff,
+			hijackDns,
+			{ type: 'logical', mode: 'and', rules: [{ ip_cidr: '10.1.1.0/24' }, { wifi_ssid: 'Eloxt' }], outbound: 'direct' },
+			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
+			{
+				domain_suffix: ['hgj.net', 'hgj.com', 'oa.hgj.com', 'core.hgj.net'],
+				action: 'resolve',
+				server: 'tailscale-dns',
+				strategy: 'prefer_ipv4',
+			},
+			{
+				ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.10.0/24', '150.158.238.250/32', '10.254.0.0/16', '10.1.1.0/24'],
+				outbound: 'tailscale',
+			},
+			global,
+		]);
+	});
+
+	it('returns 404 for unknown sing-box device slugs', async () => {
+		const response = await worker.fetch(
+			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/unknown-device'),
+			createEnv({ providers: [] }),
+		);
+		expect(response.status).toBe(404);
+	});
+
+	it('adds Tailscale routing and MagicDNS for standard and Admiral devices', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(YAML.dump({ proxies: [] }))));
+		const sniff = { action: 'sniff' };
+		const hijackDns = { protocol: 'dns', action: 'hijack-dns' };
+		const global = { clash_mode: 'Global', outbound: 'Proxy' };
+		const lan = { rule_set: 'lan_ip', outbound: 'direct' };
+		const localDns = { type: 'local', tag: 'local' };
+		const fakeIp = { query_type: ['A', 'AAAA'], server: 'fakeip' };
+		const env = createEnv({
+			singBoxTemplate: JSON.stringify({
+				endpoints: [],
+				inbounds: [],
+				outbounds: [],
+				route: { rules: [sniff, hijackDns, global, lan] },
+				dns: {
+					servers: [localDns, { type: 'fakeip', tag: 'fakeip', inet4_range: '198.18.0.0/15' }],
+					rules: [fakeIp],
+					final: 'local',
+				},
+			}),
+		});
 
 		const response = await worker.fetch(
 			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/iphone'),
 			env,
 		);
-		const config = (await response.json()) as { endpoints: any[] };
+		const config = await response.json();
 		const admiralResponse = await worker.fetch(new Request('https://example.com/sing-box/admiralxs/router'), env);
-		const admiralConfig = (await admiralResponse.json()) as { endpoints: any[]; route: { rules: any[] } };
+		const admiralConfig = await admiralResponse.json();
 
 		expect(response.status).toBe(200);
 		expect(config.endpoints).toContainEqual({
@@ -602,6 +833,33 @@ describe('sing-box conversion', () => {
 			hostname: 'router-sing-box',
 			accept_routes: true,
 		});
-		expect(admiralConfig.route.rules).toContainEqual({ ip_cidr: '10.0.0.0/24', outbound: 'tailscale' });
+		const tailscaleRoute = { preferred_by: 'tailscale', action: 'route', outbound: 'tailscale' };
+		expect(config.route.rules).toEqual([
+			sniff,
+			hijackDns,
+			{ type: 'logical', mode: 'and', rules: [{ ip_cidr: '10.1.1.0/24' }, { wifi_ssid: 'Eloxt' }], outbound: 'direct' },
+			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
+			{ domain_suffix: ['hgj.net', 'hgj.com'], action: 'resolve', server: 'tailscale-dns', strategy: 'prefer_ipv4' },
+			{
+				ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.10.0/24', '150.158.238.250/32', '10.1.1.0/24'],
+				outbound: 'tailscale',
+			},
+			global,
+			lan,
+		]);
+		expect(admiralConfig.route.rules).toEqual([
+			sniff,
+			hijackDns,
+			tailscaleRoute,
+			{ ip_cidr: '10.0.0.0/24', outbound: 'tailscale' },
+			global,
+			lan,
+		]);
+		expect(config.dns).toEqual({
+			servers: [localDns, { type: 'fakeip', tag: 'fakeip', inet4_range: '198.18.0.0/15' }, { type: 'tailscale', tag: 'tailscale-dns', endpoint: 'tailscale' }],
+			rules: [{ preferred_by: 'tailscale-dns', action: 'route', server: 'tailscale-dns' }, fakeIp],
+			final: 'local',
+		});
+		expect(admiralConfig.dns).toEqual(config.dns);
 	});
 });
