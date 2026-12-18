@@ -1,5 +1,12 @@
 import YAML from 'js-yaml';
-import type { AppConfig, Env, LocalProxyConfig, ProviderConfig, SingBoxDeviceProfile, TailscaleConfig } from './types';
+import { subscriptionPathLabels, type SubscriptionPaths } from '../shared/subscription-paths';
+import type { AppConfig, Env, LocalProxyConfig, ProviderConfig, SingBoxDeviceProfile, TailscaleConfig, TailscaleNetwork, TailscaleUser } from './types';
+
+export const defaultSubscriptionPaths: SubscriptionPaths = {
+	clash: '/clash/dd32ef87-6f75-4d00-985b-21ec1fb2a737',
+	clashTemplate: '/2774d2d9-d46b-4819-be0e-3d654270efcd/clash.yaml',
+	singBox: '/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad',
+};
 
 const defaultSingBoxSelectorTags = ['Speedtest', 'AI', 'Telegram'];
 
@@ -14,7 +21,7 @@ export function createDefaultTailscaleConfig(): TailscaleConfig {
 	return {
 		homeSubnet: '10.1.1.0/24',
 		homeWifiSsid: 'Eloxt',
-		admiralSubnet: '10.0.0.0/24',
+		users: [],
 		devices: [
 			{ slug: 'mac', hostname: 'eloxts-macbook-pro', tailscaleEnabled: true },
 			{
@@ -101,15 +108,12 @@ function validateLocalProxy(value: unknown, deviceSlug: string, reservedTags: Se
 	return { enabled, tag, port, fakeIpRange, processPathRegex, domains, cidrs };
 }
 
-function validateTailscaleConfig(value: unknown, reservedTags: Set<string>): TailscaleConfig {
-	if (value === undefined || value === null) return createDefaultTailscaleConfig();
-	if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Tailscale 拓扑配置必须是对象');
-	const input = value as Partial<TailscaleConfig>;
+function validateTailscaleNetwork(value: unknown, reservedTags: Set<string>): TailscaleNetwork {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Tailscale 拓扑配置必须是对象');
+	const input = value as Partial<TailscaleNetwork>;
 	const homeSubnet = String(input.homeSubnet ?? '').trim();
 	const homeWifiSsid = String(input.homeWifiSsid ?? '').trim();
-	const admiralSubnet = String(input.admiralSubnet ?? '').trim();
 	if (homeSubnet && !isValidCidr(homeSubnet)) throw new Error(`家庭内网网段“${homeSubnet}”格式无效`);
-	if (admiralSubnet && !isValidCidr(admiralSubnet)) throw new Error(`Admiral 网段“${admiralSubnet}”格式无效`);
 	if (!Array.isArray(input.devices) || input.devices.length > 50) {
 		throw new Error('Tailscale 设备列表数量必须在 0 到 50 之间');
 	}
@@ -123,6 +127,12 @@ function validateTailscaleConfig(value: unknown, reservedTags: Set<string>): Tai
 		if (slugs.has(slug)) throw new Error(`设备路径“${slug}”不能重复`);
 		slugs.add(slug);
 		if (!hostname || hostname.length > 63) throw new Error(`设备“${slug}”的主机名不能为空且不能超过 63 个字符`);
+		const advertiseExitNode = Boolean(device.advertiseExitNode);
+		const exitNode = String(device.exitNode ?? '').trim();
+		if (exitNode.length > 128) throw new Error(`设备“${slug}”的 Exit Node 名称不能超过 128 个字符`);
+		if (advertiseExitNode && exitNode) {
+			throw new Error(`设备“${slug}”不能同时作为 Exit Node 并指定其他 Exit Node`);
+		}
 		const advertiseRoutes = normalizeStringList(device.advertiseRoutes, `设备“${slug}”的广播网段`);
 		for (const route of advertiseRoutes) {
 			if (!isValidCidr(route)) throw new Error(`设备“${slug}”的广播网段“${route}”格式无效`);
@@ -136,16 +146,19 @@ function validateTailscaleConfig(value: unknown, reservedTags: Set<string>): Tai
 			tailscaleEnabled: device.tailscaleEnabled !== false,
 			...(device.isRouter ? { isRouter: true } : {}),
 			...(device.lockApiToLocalhost ? { lockApiToLocalhost: true } : {}),
+			...(advertiseExitNode ? { advertiseExitNode: true } : {}),
+			...(exitNode ? { exitNode } : {}),
 			...(advertiseRoutes.length > 0 ? { advertiseRoutes } : {}),
 			...(dnsDomains.length > 0 ? { dnsDomains } : {}),
 			...(dnsServer ? { dnsServer } : {}),
 			...(localProxy ? { localProxy } : {}),
 		};
 	});
-	return { homeSubnet, homeWifiSsid, admiralSubnet, devices };
+	return { homeSubnet, homeWifiSsid, devices };
 }
 
 interface ConfigRow {
+	subscription_paths: string;
 	providers: string;
 	extra_nodes: string;
 	tailscale_auth_key: string;
@@ -159,14 +172,14 @@ interface ConfigRow {
 
 export async function loadConfig(env: Env): Promise<AppConfig> {
 	const row = await env.DB.prepare(
-		'SELECT providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, tailscale_config, clash_template, sing_box_template, sing_box_selector_tags, updated_at FROM app_config WHERE id = 1',
+		'SELECT subscription_paths, providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, tailscale_config, clash_template, sing_box_template, sing_box_selector_tags, updated_at FROM app_config WHERE id = 1',
 	).first<ConfigRow>();
 	if (!row) {
 		return {
+			subscriptionPaths: { ...defaultSubscriptionPaths },
 			providers: [],
 			extraNodes: 'proxies: []\n',
 			tailscaleAuthKey: '',
-			tailscaleAdmiralAuthKey: '',
 			tailscaleConfig: createDefaultTailscaleConfig(),
 			clashTemplate: defaultClashTemplate,
 			singBoxTemplate: defaultSingBoxTemplate,
@@ -174,15 +187,33 @@ export async function loadConfig(env: Env): Promise<AppConfig> {
 			updatedAt: null,
 		};
 	}
+	const { clash, clashTemplate, singBox, admiral } = row.subscription_paths
+		? (JSON.parse(row.subscription_paths) as SubscriptionPaths & { admiral?: string })
+		: { ...defaultSubscriptionPaths, admiral: undefined };
+	const { homeSubnet, homeWifiSsid, devices, users, admiralSubnet } = row.tailscale_config
+		? (JSON.parse(row.tailscale_config) as TailscaleConfig & { admiralSubnet?: string })
+		: { ...createDefaultTailscaleConfig(), users: undefined, admiralSubnet: undefined };
+	const storedUsers: TailscaleUser[] = users ?? (row.tailscale_admiral_auth_key || admiral || admiralSubnet !== undefined
+		? [{
+			name: 'Admiral',
+			subscriptionPath: admiral || '/sing-box/admiralxs',
+			authKey: row.tailscale_admiral_auth_key,
+			homeSubnet: admiralSubnet ?? '10.0.0.0/24',
+			homeWifiSsid: '',
+			devices: [],
+			allowUnlistedDevices: true,
+			preferTailnetRoutes: true,
+		}]
+		: []);
 	return {
+		subscriptionPaths: { clash, clashTemplate, singBox },
 		providers: (JSON.parse(row.providers) as ProviderConfig[]).map((provider) => ({
 			...provider,
 			enabled: provider.enabled !== false,
 		})),
 		extraNodes: row.extra_nodes,
 		tailscaleAuthKey: row.tailscale_auth_key,
-		tailscaleAdmiralAuthKey: row.tailscale_admiral_auth_key,
-		tailscaleConfig: row.tailscale_config ? (JSON.parse(row.tailscale_config) as TailscaleConfig) : createDefaultTailscaleConfig(),
+		tailscaleConfig: { homeSubnet, homeWifiSsid, devices, users: storedUsers },
 		clashTemplate: row.clash_template,
 		singBoxTemplate: row.sing_box_template,
 		singBoxSelectorTags: JSON.parse(row.sing_box_selector_tags),
@@ -190,7 +221,39 @@ export async function loadConfig(env: Env): Promise<AppConfig> {
 	};
 }
 
-export function validateConfig(value: unknown): AppConfig {
+function validateSubscriptionPath(value: unknown, label: string): string {
+	const path = typeof value === 'string' ? value.trim().replace(/\/$/, '') : '';
+	if (!/^\/(?:[a-z0-9._~-]+\/)*[a-z0-9._~-]+$/i.test(path) || path.split('/').some((part) => part === '.' || part === '..')) {
+		throw new Error(`${label}须填写以 / 开头的路径，路径段仅支持字母、数字、点、连字符、下划线和波浪号`);
+	}
+	if (path === '/admin' || path.startsWith('/admin/') || path === '/index.html') {
+		throw new Error(`${label}不能使用管理页或静态资源路径`);
+	}
+	return path;
+}
+
+function validateSubscriptionPaths(value: unknown, users: TailscaleUser[]): SubscriptionPaths {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('访问路径配置格式无效');
+	const input = value as Partial<SubscriptionPaths>;
+	const paths = {
+		clash: validateSubscriptionPath(input.clash, subscriptionPathLabels.clash),
+		clashTemplate: validateSubscriptionPath(input.clashTemplate, subscriptionPathLabels.clashTemplate),
+		singBox: validateSubscriptionPath(input.singBox, subscriptionPathLabels.singBox),
+	};
+	const allPaths = [...Object.values(paths), ...users.map((user) => user.subscriptionPath)];
+	if (new Set(allPaths).size !== allPaths.length) throw new Error('访问路径不能重复');
+	const devicePrefixes = [paths.singBox, ...users.map((user) => user.subscriptionPath)];
+	for (const key of Object.keys(paths) as (keyof SubscriptionPaths)[]) {
+		const path = paths[key];
+		const shadowsDevice = devicePrefixes.some(
+			(prefix) => path.startsWith(`${prefix}/`) && !path.slice(prefix.length + 1).includes('/'),
+		);
+		if (shadowsDevice) throw new Error(`${subscriptionPathLabels[key]}与设备订阅路径冲突`);
+	}
+	return paths;
+}
+
+export function validateConfig(value: unknown, current: AppConfig): AppConfig {
 	if (!value || typeof value !== 'object') throw new Error('配置格式无效');
 	const input = value as Partial<AppConfig>;
 	if (!Array.isArray(input.providers) || input.providers.length > 50) throw new Error('订阅源数量必须在 0 到 50 之间');
@@ -220,10 +283,6 @@ export function validateConfig(value: unknown): AppConfig {
 		throw new Error('Tailscale Key 不能超过 512 个字符');
 	}
 	const tailscaleAuthKey = input.tailscaleAuthKey.trim();
-	if (typeof input.tailscaleAdmiralAuthKey !== 'string' || input.tailscaleAdmiralAuthKey.trim().length > 512) {
-		throw new Error('Tailscale Admiral Key 不能超过 512 个字符');
-	}
-	const tailscaleAdmiralAuthKey = input.tailscaleAdmiralAuthKey.trim();
 	const totalSize = new TextEncoder().encode(JSON.stringify(input)).byteLength;
 	if (totalSize > 1024 * 1024) throw new Error('配置总大小不能超过 1 MiB');
 	const extra = YAML.load(input.extraNodes) as { proxies?: unknown } | null;
@@ -243,20 +302,42 @@ export function validateConfig(value: unknown): AppConfig {
 	const reservedTags = new Set([
 		'direct',
 		'tailscale',
+		'HGJ',
 		...singBox.outbounds.map((outbound: any) => outbound?.tag),
 		...singBox.endpoints.map((endpoint: any) => endpoint?.tag),
 	]);
-	if (singBoxSelectorTags.some((tag) => reservedTags.has(tag))) throw new Error('sing-box 代理分组不能与 direct、tailscale 或模板中的出站、端点名称重复');
+	if (singBoxSelectorTags.some((tag) => reservedTags.has(tag))) throw new Error('sing-box 代理分组不能与 direct、tailscale、HGJ 或模板中的出站、端点名称重复');
 	const localProxyReservedTags = new Set([...reservedTags, 'Proxy', ...singBoxSelectorTags]);
-	const tailscaleConfig = validateTailscaleConfig(input.tailscaleConfig, localProxyReservedTags);
+	const network = validateTailscaleNetwork(input.tailscaleConfig ?? current.tailscaleConfig, localProxyReservedTags);
+	const users = input.tailscaleConfig?.users === undefined ? current.tailscaleConfig.users : input.tailscaleConfig.users;
+	if (!Array.isArray(users)) throw new Error('Tailscale 用户配置必须是列表');
+	const validatedUsers = users.map((user): TailscaleUser => {
+		if (!user || typeof user !== 'object' || Array.isArray(user)) throw new Error('Tailscale 用户配置格式无效');
+		const name = typeof user.name === 'string' ? user.name.trim() : '';
+		if (!name || name.length > 80) throw new Error('Tailscale 用户名称不能为空且不能超过 80 个字符');
+		if (typeof user.authKey !== 'string' || user.authKey.trim().length > 512) {
+			throw new Error(`用户“${name}”的 Auth Key 必须是文本且不能超过 512 个字符`);
+		}
+		return {
+			...validateTailscaleNetwork(user, localProxyReservedTags),
+			name,
+			subscriptionPath: validateSubscriptionPath(user.subscriptionPath, `用户“${name}”的订阅前缀`),
+			authKey: user.authKey.trim(),
+			allowUnlistedDevices: user.allowUnlistedDevices === true,
+			preferTailnetRoutes: user.preferTailnetRoutes === true,
+		};
+	});
 	const route = singBox.route as { rules?: unknown } | undefined;
 	if (!route || !Array.isArray(route.rules)) throw new Error('sing-box 模板必须包含 route.rules 数组');
 	return {
+		subscriptionPaths: validateSubscriptionPaths(
+			input.subscriptionPaths === undefined ? current.subscriptionPaths : input.subscriptionPaths,
+			validatedUsers,
+		),
 		providers,
 		extraNodes: input.extraNodes,
 		tailscaleAuthKey,
-		tailscaleAdmiralAuthKey,
-		tailscaleConfig,
+		tailscaleConfig: { ...network, users: validatedUsers },
 		clashTemplate: input.clashTemplate,
 		singBoxTemplate: input.singBoxTemplate,
 		singBoxSelectorTags,
@@ -267,22 +348,23 @@ export function validateConfig(value: unknown): AppConfig {
 export async function saveConfig(env: Env, config: AppConfig): Promise<AppConfig> {
 	const updatedAt = new Date().toISOString();
 	await env.DB.prepare(
-		`INSERT INTO app_config (id, providers, extra_nodes, tailscale_auth_key, tailscale_admiral_auth_key, tailscale_config, clash_template, sing_box_template, sing_box_selector_tags, updated_at)
+		`INSERT INTO app_config (id, providers, extra_nodes, tailscale_auth_key, tailscale_config, clash_template, sing_box_template, sing_box_selector_tags, subscription_paths, updated_at)
 		 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET providers = excluded.providers, extra_nodes = excluded.extra_nodes,
-		 tailscale_auth_key = excluded.tailscale_auth_key, tailscale_admiral_auth_key = excluded.tailscale_admiral_auth_key,
+		 tailscale_auth_key = excluded.tailscale_auth_key,
 		 tailscale_config = excluded.tailscale_config,
-		 clash_template = excluded.clash_template, sing_box_template = excluded.sing_box_template, sing_box_selector_tags = excluded.sing_box_selector_tags, updated_at = excluded.updated_at`,
+		 clash_template = excluded.clash_template, sing_box_template = excluded.sing_box_template, sing_box_selector_tags = excluded.sing_box_selector_tags,
+		 subscription_paths = excluded.subscription_paths, updated_at = excluded.updated_at`,
 	)
 		.bind(
 			JSON.stringify(config.providers),
 			config.extraNodes,
 			config.tailscaleAuthKey,
-			config.tailscaleAdmiralAuthKey,
 			JSON.stringify(config.tailscaleConfig),
 			config.clashTemplate,
 			config.singBoxTemplate,
 			JSON.stringify(config.singBoxSelectorTags),
+			JSON.stringify(config.subscriptionPaths),
 			updatedAt,
 		)
 		.run();

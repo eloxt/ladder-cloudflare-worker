@@ -10,19 +10,19 @@ pnpm db:migrate:remote
 pnpm deploy
 ```
 
-完成后访问 `/admin`，登录并配置订阅、自建节点、Tailscale Key 和客户端模板。除管理员密码和可选的 DAE 参数外，运行时配置全部存储在 D1 中。
+完成后访问 `/admin`，登录并配置订阅、自建节点、Tailscale Key 和客户端模板。这些配置存储在 D1 中。
 
-## daed 节点订阅
+## 配置访问路径
 
-在 daed 的订阅管理中添加以下地址（部署后生效）：
+在 `/admin` 的「访问路径」中可编辑 Clash、Clash 原始模板和 sing-box 的路径。填写以 `/` 开头的路径，省略域名和查询参数。默认 Tailscale 用户的设备订阅使用 sing-box 路径，再追加 `/<设备路径>`。
 
-```text
-https://config.eloxt.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75
-```
+保存后新路径立即生效。修改订阅路径后，请同步更新客户端地址。现有部署升级时，先执行 `pnpm db:migrate:remote`，再发布 Worker。首次保存前继续使用原来的订阅地址。
 
-接口合并启用的订阅源和自建节点，返回整体 Base64 编码的节点 URI 列表，不包含分组占位节点或分流配置。支持无插件的 Shadowsocks、VMess AEAD（alterId 为 0）、VLESS、Trojan 和 AnyTLS；VMess、VLESS、Trojan 支持 TCP、WebSocket 和 gRPC。AnyTLS 需要使用支持该协议的新版 dae 内核。
+## Tailscale 用户
 
-暂不支持的协议、传输方式、SS 插件、WebSocket 自定义非 Host 请求头及 early-data 配置会跳过；VLESS 的 `skip-cert-verify` 节点也会跳过，因为 dae 的 VLESS URI 解析器不读取此选项。空节点列表返回空响应正文。
+在 `/admin` 的「Tailscale」中新增用户，分别设置订阅前缀、Auth Key、网段和设备。设备的订阅地址为该用户的前缀加 `/<设备路径>`。若需保留通过路径直接生成设备配置的方式，可启用「允许未登记的设备使用该前缀订阅」。
+
+升级时，现有 Admiral 配置会作为一条可编辑的用户记录载入，沿用原来的订阅前缀、Auth Key、网段和路由模式。
 
 ## 本地开发
 
@@ -33,7 +33,7 @@ pnpm db:migrate:local
 pnpm dev
 ```
 
-`pnpm dev` 会通过 Cloudflare Vite 插件同时启动 React 管理页和 Worker API，并支持热更新。管理页源码位于 `web/`，Worker 通过静态资源绑定在 `/admin` 提供构建后的入口。
+`pnpm dev` 会通过 Cloudflare Vite 插件同时启动 React 管理页和 Worker API，并支持热更新。管理页源码位于 `web/`。
 
 提交前可以运行：
 

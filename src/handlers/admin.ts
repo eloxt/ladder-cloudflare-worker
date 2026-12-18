@@ -3,6 +3,7 @@ import type { Env } from '../types';
 
 const sessionCookie = 'ladder_admin_session';
 const sessionDurationSeconds = 12 * 60 * 60;
+const cookieAttributes = 'Path=/admin; HttpOnly; Secure; SameSite=Strict';
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
 	return Response.json(data, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
@@ -50,10 +51,9 @@ function sameOrigin(request: Request): boolean {
 	return request.headers.get('Origin') === new URL(request.url).origin;
 }
 
-export async function handleAdmin(request: Request, env: Env): Promise<Response> {
+export async function handleAdmin(request: Request, env: Env, path: string): Promise<Response> {
 	if (!env.ADMIN_PASSWORD) return json({ error: 'ADMIN_PASSWORD 尚未配置' }, 503);
-	const url = new URL(request.url);
-	if ((url.pathname === '/admin' || url.pathname === '/admin/') && request.method === 'GET') {
+	if ((path === '' || path === '/') && request.method === 'GET') {
 		const asset = await env.ASSETS.fetch(new URL('/index.html', request.url));
 		const headers = new Headers(asset.headers);
 		headers.set('Cache-Control', 'no-store');
@@ -65,10 +65,10 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
 		headers.set('X-Content-Type-Options', 'nosniff');
 		return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
 	}
-	if (!url.pathname.startsWith('/admin/api/')) return new Response('Not Found', { status: 404 });
+	if (!path.startsWith('/api/')) return new Response('Not Found', { status: 404 });
 	if (request.method !== 'GET' && !sameOrigin(request)) return json({ error: '请求来源无效' }, 403);
 
-	if (url.pathname === '/admin/api/login' && request.method === 'POST') {
+	if (path === '/api/login' && request.method === 'POST') {
 		const body = await request.text();
 		if (body.length > 2048) return json({ error: '请求过大' }, 413);
 		let password = '';
@@ -81,22 +81,23 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
 		const expires = String(Math.floor(Date.now() / 1000) + sessionDurationSeconds);
 		const token = `${expires}.${await sign(expires, env.ADMIN_PASSWORD)}`;
 		return json({ ok: true }, 200, {
-			'Set-Cookie': `${sessionCookie}=${token}; Max-Age=${sessionDurationSeconds}; Path=/admin; HttpOnly; Secure; SameSite=Strict`,
+			'Set-Cookie': `${sessionCookie}=${token}; Max-Age=${sessionDurationSeconds}; ${cookieAttributes}`,
 		});
 	}
 
-	if (url.pathname === '/admin/api/logout' && request.method === 'POST') {
-		return json({ ok: true }, 200, { 'Set-Cookie': `${sessionCookie}=; Max-Age=0; Path=/admin; HttpOnly; Secure; SameSite=Strict` });
+	if (path === '/api/logout' && request.method === 'POST') {
+		return json({ ok: true }, 200, { 'Set-Cookie': `${sessionCookie}=; Max-Age=0; ${cookieAttributes}` });
 	}
 	if (!(await sessionIsValid(request, env.ADMIN_PASSWORD))) return json({ error: '请先登录' }, 401);
-	if (url.pathname === '/admin/api/config' && request.method === 'GET') return json(await loadConfig(env));
-	if (url.pathname === '/admin/api/config' && request.method === 'PUT') {
+	if (path === '/api/config' && request.method === 'GET') return json(await loadConfig(env));
+	if (path === '/api/config' && request.method === 'PUT') {
 		const declaredSize = Number(request.headers.get('Content-Length') || 0);
 		if (declaredSize > 1024 * 1024) return json({ error: '配置总大小不能超过 1 MiB' }, 413);
 		const body = await request.text();
 		if (new TextEncoder().encode(body).byteLength > 1024 * 1024) return json({ error: '配置总大小不能超过 1 MiB' }, 413);
 		try {
-			return json(await saveConfig(env, validateConfig(JSON.parse(body))));
+			const input: unknown = JSON.parse(body);
+			return json(await saveConfig(env, validateConfig(input, await loadConfig(env))));
 		} catch (error) {
 			return json({ error: error instanceof Error ? error.message : '配置无效' }, 400);
 		}

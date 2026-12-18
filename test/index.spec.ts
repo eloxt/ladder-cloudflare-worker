@@ -1,13 +1,17 @@
-import { Buffer } from 'node:buffer';
+import { applyD1Migrations, env as testEnv } from 'cloudflare:test';
 import YAML from 'js-yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultTailscaleConfig } from '../src/config';
+import type { SubscriptionPaths } from '../shared/subscription-paths';
+import { createDefaultTailscaleConfig, defaultSubscriptionPaths } from '../src/config';
 import worker from '../src/index';
-import type { ProviderConfig, TailscaleConfig } from '../src/types';
+import type { AppConfig, ProviderConfig, TailscaleConfig } from '../src/types';
 
 type WorkerEnv = Parameters<typeof worker.fetch>[1];
 
+const routes = defaultSubscriptionPaths;
+
 interface ConfigFixture {
+	subscriptionPaths?: SubscriptionPaths & { admiral?: string };
 	providers?: ProviderConfig[];
 	extraNodes?: string;
 	clashTemplate?: string;
@@ -24,6 +28,7 @@ function createEnv(fixture: ConfigFixture = {}): WorkerEnv {
 		DB: {
 			prepare: () => ({
 				first: async () => ({
+					subscription_paths: fixture.subscriptionPaths ? JSON.stringify(fixture.subscriptionPaths) : '',
 					providers: JSON.stringify(
 						fixture.providers || [
 							{ id: 'yecao', name: '野草', url: 'https://provider.example.test/yecao', enabled: true, addFlag: true },
@@ -41,7 +46,6 @@ function createEnv(fixture: ConfigFixture = {}): WorkerEnv {
 					sing_box_selector_tags: JSON.stringify(fixture.singBoxSelectorTags ?? ['Speedtest', 'AI', 'Telegram']),
 					updated_at: '2026-09-04T00:00:00.000Z',
 				}),
-				bind: () => ({ run: async () => ({ success: true }) }),
 			}),
 		} as unknown as D1Database,
 		ADMIN_PASSWORD: 'test-admin-password',
@@ -98,7 +102,7 @@ describe('parseConfig via clash endpoint', () => {
 		);
 
 		const response = await worker.fetch(
-			new Request('https://example.com/clash/dd32ef87-6f75-4d00-985b-21ec1fb2a737'),
+			new Request(`https://example.com${routes.clash}`),
 			env,
 		);
 		const config = YAML.load(await response.text()) as { proxies: Array<{ name: string; type: string; server: string; port: number }> };
@@ -162,7 +166,7 @@ describe('parseConfig via clash endpoint', () => {
 		);
 
 		const response = await worker.fetch(
-			new Request('https://example.com/clash/dd32ef87-6f75-4d00-985b-21ec1fb2a737'),
+			new Request(`https://example.com${routes.clash}`),
 			createEnv(),
 		);
 		const config = YAML.load(await response.text()) as { proxies: Array<{ name: string }> };
@@ -176,7 +180,7 @@ describe('parseConfig via clash endpoint', () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal('fetch', fetchMock);
 		const response = await worker.fetch(
-			new Request('https://example.com/clash/dd32ef87-6f75-4d00-985b-21ec1fb2a737'),
+			new Request(`https://example.com${routes.clash}`),
 			createEnv({
 				providers: [{ id: 'disabled', name: '已停用', url: 'https://provider.example.test/disabled', enabled: false }],
 			}),
@@ -189,7 +193,7 @@ describe('parseConfig via clash endpoint', () => {
 	it('serves the configured Clash template from the static template route', async () => {
 		const clashTemplate = 'mode: rule\nrules:\n  - MATCH,DIRECT\n';
 		const response = await worker.fetch(
-			new Request('https://example.com/2774d2d9-d46b-4819-be0e-3d654270efcd/clash.yaml'),
+			new Request(`https://example.com${routes.clashTemplate}`),
 			createEnv({ clashTemplate }),
 		);
 
@@ -197,79 +201,6 @@ describe('parseConfig via clash endpoint', () => {
 		expect(response.headers.get('Cache-Control')).toBe('no-store');
 		expect(response.headers.get('Content-Type')).toBe('text/yaml;charset=utf-8');
 		expect(await response.text()).toBe(clashTemplate);
-	});
-});
-
-describe('daed subscription', () => {
-	afterEach(() => vi.unstubAllGlobals());
-
-	it('exports enabled providers and extra nodes with URI escaping and no separators', async () => {
-		const fetchMock = vi.fn(async () => new Response(YAML.dump({ proxies: [
-			{ name: '香港 WS', type: 'trojan', server: 'hk.example.com', port: 443, password: 'p@ss:/?#密码', sni: 'tls.example.com',
-				network: 'ws', 'ws-opts': { path: '/ws?ed=2048', headers: { Host: 'ws.example.com' } }, 'skip-cert-verify': true },
-		] })));
-		vi.stubGlobal('fetch', fetchMock);
-		const response = await worker.fetch(new Request('https://example.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75'), createEnv({
-			providers: [
-				{ id: 'enabled', name: '启用', url: 'https://provider.example.test/enabled', enabled: true },
-				{ id: 'disabled', name: '停用', url: 'https://provider.example.test/disabled', enabled: false },
-			],
-			extraNodes: YAML.dump({ proxies: [
-				{ name: '日本 Reality', type: 'vless', server: '2001:db8::1', port: 443, uuid: '11111111-1111-4111-8111-111111111111',
-					tls: true, servername: 'reality.example.com', flow: 'xtls-rprx-vision', 'client-fingerprint': 'chrome',
-					'reality-opts': { 'public-key': 'example-key', 'short-id': 'abcd' } },
-			] }),
-		}));
-		expect(response.status).toBe(200);
-		expect(response.headers.get('Content-Type')).toBe('text/plain;charset=utf-8');
-		expect(response.headers.get('Cache-Control')).toBe('no-store');
-		expect(fetchMock).toHaveBeenCalledTimes(1);
-		expect(fetchMock.mock.calls[0][0]).toBe('https://provider.example.test/enabled');
-		const links = Buffer.from(await response.text(), 'base64').toString('utf8').split('\n');
-		expect(links).toHaveLength(2);
-		const reality = new URL(links[0]);
-		expect(reality.hostname).toBe('[2001:db8::1]');
-		expect(decodeURIComponent(reality.hash.slice(1))).toBe('🇯🇵 日本 Reality');
-		expect(Object.fromEntries(reality.searchParams)).toMatchObject({ security: 'reality', sni: 'reality.example.com', pbk: 'example-key', sid: 'abcd', fp: 'chrome', flow: 'xtls-rprx-vision' });
-		const trojan = new URL(links[1]);
-		expect(decodeURIComponent(trojan.username)).toBe('p@ss:/?#密码');
-		expect(Object.fromEntries(trojan.searchParams)).toMatchObject({ type: 'ws', host: 'ws.example.com', path: '/ws?ed=2048', sni: 'tls.example.com', allowInsecure: '1' });
-	});
-
-	it('encodes SS and VMess as UTF-8 and preserves gRPC and AnyTLS options', async () => {
-		const response = await worker.fetch(new Request('https://example.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75'), createEnv({
-			providers: [], extraNodes: YAML.dump({ proxies: [
-				{ name: '日本 SS', type: 'ss', server: 'ss.example.com', port: 8388, cipher: 'aes-128-gcm', password: '密码:@' },
-				{ name: '香港 VMess', type: 'vmess', server: 'vm.example.com', port: 443, uuid: '11111111-1111-4111-8111-111111111111',
-					tls: true, alterId: 0, network: 'grpc', 'grpc-opts': { 'grpc-service-name': '服务/name' }, servername: 'tls.example.com' },
-				{ name: 'AnyTLS', type: 'anytls', server: 'any.example.com', port: 443, password: 'test', sni: 'tls.example.com', 'skip-cert-verify': true },
-				{ name: 'Trojan gRPC', type: 'trojan', server: 'grpc.example.com', port: 443, password: 'test', network: 'grpc', 'grpc-opts': { 'grpc-service-name': 'service/name' } },
-			] }),
-		}));
-		const links = Buffer.from(await response.text(), 'base64').toString('utf8').split('\n');
-		expect(links).toHaveLength(4);
-		expect(Buffer.from(links[0].slice(5).split('@')[0], 'base64').toString('utf8')).toBe('aes-128-gcm:密码:@');
-		expect(JSON.parse(Buffer.from(links[1].slice(8), 'base64').toString('utf8'))).toMatchObject({
-			ps: '🇭🇰 香港 VMess', net: 'grpc', path: '服务/name', tls: 'tls', aid: '0', port: '443', sni: 'tls.example.com',
-		});
-		expect(new URL(links[2]).searchParams.get('insecure')).toBe('1');
-		expect(new URL(links[3]).searchParams.get('serviceName')).toBe('service/name');
-	});
-
-	it('skips unsupported or incomplete nodes and returns an empty subscription', async () => {
-		const response = await worker.fetch(new Request('https://example.com/daed/3b0a19d8-9082-4ebd-8974-c947b2c3ed75'), createEnv({
-			providers: [], extraNodes: YAML.dump({ proxies: [
-				{ name: 'unsupported', type: 'wireguard', server: 'example.com', port: 443 },
-				{ name: 'missing password', type: 'trojan', server: 'example.com', port: 443 },
-				{ name: 'unsupported transport', type: 'trojan', server: 'example.com', port: 443, password: 'test', network: 'h2' },
-				{ name: 'plugin', type: 'ss', server: 'example.com', port: 443, password: 'test', cipher: 'aes-128-gcm', plugin: 'obfs' },
-				{ name: 'legacy', type: 'vmess', server: 'example.com', port: 443, uuid: 'id', alterId: 64 },
-				{ name: 'insecure VLESS', type: 'vless', server: 'example.com', port: 443, uuid: 'id', 'skip-cert-verify': true },
-				{ name: 'custom header', type: 'trojan', server: 'example.com', port: 443, password: 'test', network: 'ws', 'ws-opts': { headers: { Authorization: 'test' } } },
-			] }),
-		}));
-		expect(response.status).toBe(200);
-		expect(await response.text()).toBe('');
 	});
 });
 
@@ -288,9 +219,11 @@ describe('admin configuration', () => {
 		expect(html).not.toContain('test-admin-password');
 	});
 
-	it('requires a valid password and signed session cookie for config access', async () => {
+	it('requires a valid session for config access under /admin', async () => {
 		const env = createEnv();
 		const headers = { Origin: 'https://example.com', 'Content-Type': 'application/json' };
+		const page = await worker.fetch(new Request('https://example.com/admin/'), env);
+		expect(page.status).toBe(200);
 		const denied = await worker.fetch(
 			new Request('https://example.com/admin/api/login', { method: 'POST', headers, body: JSON.stringify({ password: 'wrong' }) }),
 			env,
@@ -307,7 +240,7 @@ describe('admin configuration', () => {
 		);
 		const cookie = login.headers.get('Set-Cookie');
 		expect(login.status).toBe(200);
-		expect(cookie).toContain('HttpOnly');
+		expect(cookie).toContain('Path=/admin; HttpOnly');
 		expect(cookie).toContain('SameSite=Strict');
 
 		const config = await worker.fetch(
@@ -316,10 +249,19 @@ describe('admin configuration', () => {
 		);
 		expect(config.status).toBe(200);
 		expect((await config.json()) as { providers: unknown[] }).toMatchObject({ providers: expect.any(Array) });
+
+		const logout = await worker.fetch(new Request('https://example.com/admin/api/logout', { method: 'POST', headers }), env);
+		expect(logout.status).toBe(200);
+		expect(logout.headers.get('Set-Cookie')).toContain('Max-Age=0; Path=/admin; HttpOnly');
 	});
 
 	it('validates and saves the complete configuration', async () => {
-		const env = createEnv();
+		const env = { ...createEnv(), DB: testEnv.DB };
+		await applyD1Migrations(env.DB, testEnv.TEST_MIGRATIONS.slice(0, 5));
+		await env.DB.prepare(
+			"INSERT INTO app_config (id, providers, extra_nodes, clash_template, sing_box_template, updated_at) VALUES (1, '[]', ?, ?, ?, ?)",
+		).bind('proxies: []\n', 'proxies: []\n', '{"endpoints":[],"inbounds":[],"outbounds":[],"route":{"rules":[]}}', '2026-09-04T00:00:00.000Z').run();
+		await applyD1Migrations(env.DB, testEnv.TEST_MIGRATIONS);
 		const originHeaders = { Origin: 'https://example.com', 'Content-Type': 'application/json' };
 		const login = await worker.fetch(
 			new Request('https://example.com/admin/api/login', {
@@ -329,16 +271,69 @@ describe('admin configuration', () => {
 			}),
 			env,
 		);
+		const headers = { ...originHeaders, Cookie: login.headers.get('Set-Cookie')! };
+		const configUrl = 'https://example.com/admin/api/config';
+		const current = await worker.fetch(new Request(configUrl, { headers }), env);
+		expect((await current.json<AppConfig>()).subscriptionPaths).toEqual(defaultSubscriptionPaths);
+
+		const retiredPaths = { daed: '/feeds/daed-key', surge: '/feeds/surge-key' };
+		const existingPaths = { ...routes, clash: '/feeds/existing-clash' };
+		const legacyAdmiralPath = '/feeds/legacy-user-key';
+		const { users: _, ...legacyNetwork } = createDefaultTailscaleConfig();
+		await env.DB.prepare('UPDATE app_config SET subscription_paths = ?, tailscale_config = ?, tailscale_admiral_auth_key = ? WHERE id = 1')
+			.bind(
+				JSON.stringify({ ...existingPaths, ...retiredPaths, admiral: legacyAdmiralPath }),
+				JSON.stringify({ ...legacyNetwork, admiralSubnet: '10.40.0.0/24' }),
+				'legacy-user-key',
+			)
+			.run();
+		const existing = await worker.fetch(new Request(configUrl, { headers }), env);
+		const existingConfig = await existing.json<AppConfig>();
+		expect(existingConfig.subscriptionPaths).toEqual(existingPaths);
+		expect(existingConfig.tailscaleConfig.users).toEqual([{
+			name: 'Admiral',
+			subscriptionPath: legacyAdmiralPath,
+			authKey: 'legacy-user-key',
+			homeSubnet: '10.40.0.0/24',
+			homeWifiSsid: '',
+			devices: [],
+			allowUnlistedDevices: true,
+			preferTailnetRoutes: true,
+		}]);
+		expect((await worker.fetch(new Request(`https://example.com${legacyAdmiralPath}/router`), env)).status).toBe(200);
+		for (const path of Object.values(retiredPaths)) {
+			expect((await worker.fetch(new Request(`https://example.com${path}`), env)).status, path).toBe(404);
+		}
+
+		const subscriptionPaths = {
+			clash: '/feeds/clash-key',
+			clashTemplate: '/feeds/clash-key.yaml',
+			singBox: '/feeds/box-key',
+		};
+		const userPath = '/feeds/box-key/guest-key';
+		const tailscaleConfig = {
+			...existingConfig.tailscaleConfig,
+			users: [...existingConfig.tailscaleConfig.users, {
+				name: 'Guest',
+				subscriptionPath: `${userPath}/`,
+				authKey: 'guest-key',
+				homeSubnet: '10.50.0.0/24',
+				homeWifiSsid: '',
+				devices: [{ slug: 'iphone', hostname: 'guest-phone', tailscaleEnabled: true }],
+				allowUnlistedDevices: false,
+				preferTailnetRoutes: false,
+			}],
+		};
 		const response = await worker.fetch(
-			new Request('https://example.com/admin/api/config', {
+			new Request(configUrl, {
 				method: 'PUT',
-				headers: { ...originHeaders, Cookie: login.headers.get('Set-Cookie')! },
+				headers,
 				body: JSON.stringify({
-					providers: [{ id: 'provider-1', name: '订阅一', url: 'https://provider.example.test/sub', enabled: true }],
+					subscriptionPaths: { ...subscriptionPaths, ...retiredPaths },
+					providers: [{ id: 'provider-1', name: '订阅一', url: 'https://provider.example.test/sub', enabled: false }],
 					extraNodes: 'proxies: []\n',
 					tailscaleAuthKey: 'saved-tailscale-key',
-					tailscaleAdmiralAuthKey: 'saved-admiral-key',
-					tailscaleConfig: createDefaultTailscaleConfig(),
+					tailscaleConfig,
 					clashTemplate: 'mode: rule\nproxies: []\n',
 					singBoxSelectorTags: [' Proxy ', ' Media ', 'Media', ''],
 					singBoxTemplate: JSON.stringify({ endpoints: [], inbounds: [], outbounds: [], route: { rules: [] } }),
@@ -346,22 +341,44 @@ describe('admin configuration', () => {
 			}),
 			env,
 		);
-		const saved = (await response.json()) as {
-			providers: unknown[];
-			singBoxSelectorTags: string[];
-			tailscaleAuthKey: string;
-			tailscaleAdmiralAuthKey: string;
-			tailscaleConfig: TailscaleConfig;
-			updatedAt: string;
-		};
+		const saved = await response.json<AppConfig>();
 
 		expect(response.status).toBe(200);
+		expect(saved.subscriptionPaths).toEqual(subscriptionPaths);
 		expect(saved.providers).toHaveLength(1);
 		expect(saved.singBoxSelectorTags).toEqual(['Media']);
 		expect(saved.tailscaleAuthKey).toBe('saved-tailscale-key');
-		expect(saved.tailscaleAdmiralAuthKey).toBe('saved-admiral-key');
+		expect(saved.tailscaleConfig.users.map((user) => user.subscriptionPath)).toEqual([legacyAdmiralPath, userPath]);
 		expect(saved.tailscaleConfig.devices.map((device) => device.slug)).toEqual(['mac', 'mini', 'iphone', 'ipad', 'wrt']);
 		expect(saved.updatedAt).toMatch(/^2026-/);
+
+		for (const clash of ['/admin/api/config', '/feeds/../clash', subscriptionPaths.clashTemplate, `${subscriptionPaths.singBox}/iphone`, userPath, `${userPath}/iphone`]) {
+			const invalid = await worker.fetch(new Request(configUrl, {
+				method: 'PUT',
+				headers,
+				body: JSON.stringify({ ...saved, subscriptionPaths: { ...saved.subscriptionPaths, clash } }),
+			}), env);
+			expect(invalid.status).toBe(400);
+		}
+
+		const legacy = await worker.fetch(new Request(configUrl, {
+			method: 'PUT',
+			headers,
+			body: JSON.stringify({ ...saved, subscriptionPaths: undefined, tailscaleConfig: { ...saved.tailscaleConfig, users: undefined } }),
+		}), env);
+		expect(legacy.status).toBe(200);
+		const reloaded = await worker.fetch(new Request(configUrl, { headers }), env);
+		const reloadedConfig = await reloaded.json<AppConfig>();
+		expect(reloadedConfig.subscriptionPaths).toEqual(saved.subscriptionPaths);
+		expect(reloadedConfig.tailscaleConfig.users).toEqual(saved.tailscaleConfig.users);
+
+		const { clash, clashTemplate, singBox } = saved.subscriptionPaths;
+		for (const path of [clash, clashTemplate, singBox, `${singBox}/iphone`, `${legacyAdmiralPath}/router`, `${userPath}/iphone`]) {
+			expect((await worker.fetch(new Request(`https://example.com${path}`), env)).status, path).toBe(200);
+		}
+		for (const path of [existingPaths.clash, routes.clashTemplate, routes.singBox, `${userPath}/router`]) {
+			expect((await worker.fetch(new Request(`https://example.com${path}`), env)).status, path).toBe(404);
+		}
 	});
 
 	it('rejects invalid tailscale device config in PUT /admin/api/config', async () => {
@@ -393,7 +410,6 @@ describe('admin configuration', () => {
 					providers: [],
 					extraNodes: 'proxies: []\n',
 					tailscaleAuthKey: 'key',
-					tailscaleAdmiralAuthKey: 'admiral-key',
 					tailscaleConfig: badTailscale,
 					clashTemplate: 'proxies: []\n',
 					singBoxSelectorTags: ['AI'],
@@ -404,6 +420,28 @@ describe('admin configuration', () => {
 		);
 		expect(response.status).toBe(400);
 		expect(((await response.json()) as { error: string }).error).toContain('FakeIP');
+
+		const exitConflict = createDefaultTailscaleConfig();
+		exitConflict.devices[1].advertiseExitNode = true;
+		exitConflict.devices[1].exitNode = 'wrt-sing-box';
+		const conflictResponse = await worker.fetch(
+			new Request('https://example.com/admin/api/config', {
+				method: 'PUT',
+				headers: { ...originHeaders, Cookie: login.headers.get('Set-Cookie')! },
+				body: JSON.stringify({
+					providers: [],
+					extraNodes: 'proxies: []\n',
+					tailscaleAuthKey: 'key',
+					tailscaleConfig: exitConflict,
+					clashTemplate: 'proxies: []\n',
+					singBoxSelectorTags: ['AI'],
+					singBoxTemplate: JSON.stringify({ endpoints: [], inbounds: [], outbounds: [], route: { rules: [] } }),
+				}),
+			}),
+			env,
+		);
+		expect(conflictResponse.status).toBe(400);
+		expect(((await conflictResponse.json()) as { error: string }).error).toContain('Exit Node');
 	});
 
 	it('rejects malformed session cookies as unauthorized', async () => {
@@ -422,7 +460,7 @@ describe('sing-box conversion', () => {
 		{ tags: ['Media', 'Gaming', 'Proxy', 'Media'], expected: ['Proxy', 'Media', 'Gaming'] },
 	])('generates configured selectors with a fixed Proxy: $expected', async ({ tags, expected }) => {
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad'),
+			new Request(`https://example.com${routes.singBox}`),
 			createEnv({ providers: [], singBoxSelectorTags: tags }),
 		);
 		const result = await response.json() as { outbounds: { type: string; tag: string; outbounds?: string[] }[] };
@@ -469,7 +507,7 @@ describe('sing-box conversion', () => {
 		);
 
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad'),
+			new Request(`https://example.com${routes.singBox}`),
 			env,
 		);
 		const config = (await response.json()) as { outbounds: any[] };
@@ -531,7 +569,7 @@ describe('sing-box conversion', () => {
 		);
 
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad'),
+			new Request(`https://example.com${routes.singBox}`),
 			env,
 		);
 		const config = (await response.json()) as { outbounds: any[] };
@@ -582,7 +620,7 @@ describe('sing-box conversion', () => {
 		vi.stubGlobal('fetch', vi.fn(async () => new Response(YAML.dump({ proxies: [] }))));
 
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad'),
+			new Request(`https://example.com${routes.singBox}`),
 			env,
 		);
 		const config = (await response.json()) as { outbounds: any[] };
@@ -620,7 +658,7 @@ describe('sing-box conversion', () => {
 		vi.stubGlobal('fetch', vi.fn(async () => new Response(YAML.dump({ proxies: [] }))));
 
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/wrt'),
+			new Request(`https://example.com${routes.singBox}/wrt`),
 			env,
 		);
 		const config = (await response.json()) as { endpoints: any[]; inbounds: any[]; dns?: any; route: { rules: any[] } };
@@ -647,12 +685,17 @@ describe('sing-box conversion', () => {
 			{ ip_cidr: ['10.1.1.0/24'], outbound: 'direct' },
 			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
 			{ domain_suffix: ['hgj.net', 'hgj.com'], action: 'resolve', server: 'tailscale-dns', strategy: 'prefer_ipv4' },
-			{
-				ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.10.0/24', '150.158.238.250/32'],
-				outbound: 'tailscale',
-			},
+			{ ip_cidr: ['10.10.10.0/24', '150.158.238.250/32'], outbound: 'HGJ' },
+			{ ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48'], outbound: 'tailscale' },
 			global,
 		]);
+		expect((config as any).outbounds).toContainEqual({
+			tag: 'HGJ',
+			type: 'selector',
+			outbounds: ['tailscale', 'direct'],
+			default: 'tailscale',
+			interrupt_exist_connections: true,
+		});
 		expect(config.dns).toEqual({
 			servers: [
 				{ type: 'local', tag: 'local' },
@@ -672,6 +715,7 @@ describe('sing-box conversion', () => {
 
 		const tailscaleConfig = createDefaultTailscaleConfig();
 		const mini = tailscaleConfig.devices.find((device) => device.slug === 'mini')!;
+		mini.advertiseExitNode = true;
 		mini.localProxy = {
 			enabled: true,
 			tag: 'ioa-http',
@@ -681,6 +725,8 @@ describe('sing-box conversion', () => {
 			domains: ['oa.hgj.com', 'core.hgj.net'],
 			cidrs: ['10.88.0.0/16'],
 		};
+		const mac = tailscaleConfig.devices.find((device) => device.slug === 'mac')!;
+		mac.exitNode = 'zanes-mac-nini-sing-box';
 
 		const env = createEnv({
 			providers: [],
@@ -700,7 +746,7 @@ describe('sing-box conversion', () => {
 		});
 
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/mini'),
+			new Request(`https://example.com${routes.singBox}/mini`),
 			env,
 		);
 		const config = (await response.json()) as any;
@@ -715,8 +761,10 @@ describe('sing-box conversion', () => {
 				hostname: 'zanes-mac-nini-sing-box',
 				accept_routes: true,
 				advertise_routes: ['10.10.10.0/24', '150.158.238.250/32', '10.254.0.0/16'],
+				advertise_exit_node: true,
 			},
 		]);
+		expect(config.outbounds.some((outbound: any) => outbound.tag === 'HGJ')).toBe(false);
 		expect(config.outbounds).toContainEqual({
 			type: 'http',
 			tag: 'ioa-http',
@@ -753,41 +801,102 @@ describe('sing-box conversion', () => {
 			global,
 		]);
 
-		// Verify client (mac) automatically receives mini's advertised CIDRs + FakeIP range without preferred_by route trap
+		// Verify client (mac) with exitNode routes HGJ domains via local FakeIP + HGJ selector for offline fallback
 		const macResponse = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/mac'),
+			new Request(`https://example.com${routes.singBox}/mac`),
 			env,
 		);
 		const macConfig = (await macResponse.json()) as any;
 		expect(macResponse.status).toBe(200);
+		expect(macConfig.endpoints).toEqual([
+			{
+				type: 'tailscale',
+				tag: 'tailscale',
+				auth_key: 'database-tailscale-key',
+				hostname: 'eloxts-macbook-pro-sing-box',
+				accept_routes: true,
+				exit_node: 'zanes-mac-nini-sing-box',
+				exit_node_allow_lan_access: true,
+			},
+		]);
+		expect(macConfig.outbounds).toContainEqual({
+			tag: 'HGJ',
+			type: 'selector',
+			outbounds: ['tailscale', 'direct'],
+			default: 'tailscale',
+			interrupt_exist_connections: true,
+		});
+		expect(macConfig.dns.rules).toEqual([
+			{
+				domain_suffix: ['hgj.net', 'hgj.com', 'oa.hgj.com', 'core.hgj.net'],
+				query_type: ['A', 'AAAA'],
+				action: 'route',
+				server: 'fake-ip-dns-server',
+				rewrite_ttl: 1,
+			},
+			{ preferred_by: 'tailscale-dns', action: 'route', server: 'tailscale-dns' },
+			fakeIpRule,
+		]);
 		expect(macConfig.route.rules).toEqual([
 			sniff,
 			hijackDns,
 			{ type: 'logical', mode: 'and', rules: [{ ip_cidr: '10.1.1.0/24' }, { wifi_ssid: 'Eloxt' }], outbound: 'direct' },
 			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
-			{
-				domain_suffix: ['hgj.net', 'hgj.com', 'oa.hgj.com', 'core.hgj.net'],
-				action: 'resolve',
-				server: 'tailscale-dns',
-				strategy: 'prefer_ipv4',
-			},
-			{
-				ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.10.0/24', '150.158.238.250/32', '10.254.0.0/16', '10.1.1.0/24'],
-				outbound: 'tailscale',
-			},
+			{ domain_suffix: ['hgj.net', 'hgj.com', 'oa.hgj.com', 'core.hgj.net'], outbound: 'HGJ' },
+			{ ip_cidr: ['10.10.10.0/24', '150.158.238.250/32', '10.254.0.0/16'], outbound: 'HGJ' },
+			{ ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.1.1.0/24'], outbound: 'tailscale' },
 			global,
 		]);
 	});
 
 	it('returns 404 for unknown sing-box device slugs', async () => {
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/unknown-device'),
+			new Request(`https://example.com${routes.singBox}/unknown-device`),
 			createEnv({ providers: [] }),
 		);
 		expect(response.status).toBe(404);
 	});
 
-	it('adds Tailscale routing and MagicDNS for standard and Admiral devices', async () => {
+	it('generates devices with independent Auth Keys, subnets, and peers for each user', async () => {
+		const tailscaleConfig = createDefaultTailscaleConfig();
+		tailscaleConfig.users = ['alpha', 'beta'].map((name, index) => ({
+			name,
+			subscriptionPath: `/users/${name}`,
+			authKey: `${name}-key`,
+			homeSubnet: `10.${index + 60}.0.0/24`,
+			homeWifiSsid: '',
+			devices: [
+				{ slug: 'iphone', hostname: `${name}-phone`, tailscaleEnabled: true },
+				{ slug: 'gateway', hostname: `${name}-gateway`, tailscaleEnabled: true, dnsDomains: [`${name}.example.test`] },
+			],
+			allowUnlistedDevices: false,
+			preferTailnetRoutes: false,
+		}));
+		const env = createEnv({ providers: [], tailscaleConfig });
+		for (const user of tailscaleConfig.users) {
+			const response = await worker.fetch(new Request(`https://example.com${user.subscriptionPath}/iphone`), env);
+			expect(response.status).toBe(200);
+			const body = await response.text();
+			const config = JSON.parse(body);
+			expect(config.endpoints).toContainEqual(expect.objectContaining({
+				auth_key: user.authKey,
+				hostname: `${user.name}-phone-sing-box`,
+			}));
+			expect(config.route.rules).toContainEqual(expect.objectContaining({ ip_cidr: expect.arrayContaining([user.homeSubnet]) }));
+			expect(body).toContain(`${user.name}.example.test`);
+			expect(body).not.toContain('database-tailscale-key');
+			for (const other of tailscaleConfig.users.filter((item) => item !== user)) {
+				expect(body).not.toContain(other.authKey);
+				expect(body).not.toContain(other.homeSubnet);
+				expect(body).not.toContain(`${other.name}.example.test`);
+			}
+		}
+	});
+
+	it.each([
+		{ name: 'configured', singBox: routes.singBox, admiral: '/sing-box/admiralxs' },
+		{ name: 'nested', singBox: '/feeds/box', admiral: '/feeds/box/admiral' },
+	])('adds Tailscale routing and MagicDNS for $name device paths', async ({ singBox, admiral }) => {
 		vi.stubGlobal('fetch', vi.fn(async () => new Response(YAML.dump({ proxies: [] }))));
 		const sniff = { action: 'sniff' };
 		const hijackDns = { protocol: 'dns', action: 'hijack-dns' };
@@ -796,6 +905,7 @@ describe('sing-box conversion', () => {
 		const localDns = { type: 'local', tag: 'local' };
 		const fakeIp = { query_type: ['A', 'AAAA'], server: 'fakeip' };
 		const env = createEnv({
+			subscriptionPaths: { ...routes, singBox, admiral },
 			singBoxTemplate: JSON.stringify({
 				endpoints: [],
 				inbounds: [],
@@ -810,12 +920,13 @@ describe('sing-box conversion', () => {
 		});
 
 		const response = await worker.fetch(
-			new Request('https://example.com/sing-box/5f1ba618-dfbc-46cb-a4a5-697fa7f849ad/iphone'),
+			new Request(`https://example.com${singBox}/iphone`),
 			env,
 		);
-		const config = await response.json();
-		const admiralResponse = await worker.fetch(new Request('https://example.com/sing-box/admiralxs/router'), env);
-		const admiralConfig = await admiralResponse.json();
+		type DeviceConfig = { endpoints: unknown[]; outbounds: { tag: string }[]; route: { rules: unknown[] }; dns: unknown };
+		const config = await response.json<DeviceConfig>();
+		const admiralResponse = await worker.fetch(new Request(`https://example.com${admiral}/router`), env);
+		const admiralConfig = await admiralResponse.json<DeviceConfig>();
 
 		expect(response.status).toBe(200);
 		expect(config.endpoints).toContainEqual({
@@ -840,13 +951,19 @@ describe('sing-box conversion', () => {
 			{ type: 'logical', mode: 'and', rules: [{ ip_cidr: '10.1.1.0/24' }, { wifi_ssid: 'Eloxt' }], outbound: 'direct' },
 			{ domain_suffix: ['.ts.net'], outbound: 'tailscale' },
 			{ domain_suffix: ['hgj.net', 'hgj.com'], action: 'resolve', server: 'tailscale-dns', strategy: 'prefer_ipv4' },
-			{
-				ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.10.0/24', '150.158.238.250/32', '10.1.1.0/24'],
-				outbound: 'tailscale',
-			},
+			{ ip_cidr: ['10.10.10.0/24', '150.158.238.250/32'], outbound: 'HGJ' },
+			{ ip_cidr: ['100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.1.1.0/24'], outbound: 'tailscale' },
 			global,
 			lan,
 		]);
+		expect(config.outbounds).toContainEqual({
+			tag: 'HGJ',
+			type: 'selector',
+			outbounds: ['tailscale', 'direct'],
+			default: 'tailscale',
+			interrupt_exist_connections: true,
+		});
+		expect(admiralConfig.outbounds.some((outbound) => outbound.tag === 'HGJ')).toBe(false);
 		expect(admiralConfig.route.rules).toEqual([
 			sniff,
 			hijackDns,

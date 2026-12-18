@@ -1,6 +1,5 @@
-import { loadConfig } from '../config';
 import { parseConfig } from '../proxies';
-import type { Env, ProxyNode, SingBoxDeviceProfile, TailscaleConfig } from '../types';
+import type { AppConfig, ProxyNode, TailscaleNetwork, TailscaleUser, SingBoxDeviceProfile } from '../types';
 
 function buildTls(node: ProxyNode, enabled: boolean) {
 	if (!enabled) return undefined;
@@ -62,9 +61,9 @@ function applyApiSecurity(template: any): void {
 function applyTailscaleConfiguration(
 	template: any,
 	device: SingBoxDeviceProfile,
-	tailscaleConfig: TailscaleConfig,
+	network: TailscaleNetwork,
 	authKey: string,
-	isAdmiral: boolean,
+	preferTailnetRoutes: boolean,
 ): void {
 	const endpointTag = 'tailscale';
 	const localProxy = device.localProxy?.enabled ? device.localProxy : undefined;
@@ -82,6 +81,8 @@ function applyTailscaleConfiguration(
 		hostname: `${device.hostname}-sing-box`,
 		accept_routes: true,
 		...(advertiseRoutes.length > 0 ? { advertise_routes: advertiseRoutes } : {}),
+		...(device.advertiseExitNode ? { advertise_exit_node: true } : {}),
+		...(device.exitNode ? { exit_node: device.exitNode, exit_node_allow_lan_access: true } : {}),
 	});
 
 	if (localProxy) {
@@ -90,6 +91,44 @@ function applyTailscaleConfiguration(
 			tag: localProxy.tag,
 			server: '127.0.0.1',
 			server_port: localProxy.port,
+		});
+	}
+
+	const ownCidrs = new Set(advertiseRoutes);
+	const corpPeerCidrs = new Set<string>();
+	const generalTailscaleCidrs = new Set<string>(['100.64.0.0/10', 'fd7a:115c:a1e0::/48']);
+	const peerDomains = new Set<string>();
+
+	if (!preferTailnetRoutes) {
+		for (const peer of network.devices) {
+			if (!peer.tailscaleEnabled || peer.slug === device.slug) continue;
+			const peerLocalProxy = peer.localProxy?.enabled ? peer.localProxy : undefined;
+			const isCorpGatewayPeer = Boolean((peer.dnsDomains && peer.dnsDomains.length > 0) || peerLocalProxy);
+			const targetCidrSet = isCorpGatewayPeer ? corpPeerCidrs : generalTailscaleCidrs;
+			for (const cidr of peer.advertiseRoutes ?? []) {
+				if (!ownCidrs.has(cidr)) targetCidrSet.add(cidr);
+			}
+			if (peerLocalProxy && peerLocalProxy.domains.length > 0 && peerLocalProxy.fakeIpRange && !ownCidrs.has(peerLocalProxy.fakeIpRange)) {
+				corpPeerCidrs.add(peerLocalProxy.fakeIpRange);
+			}
+			for (const domain of peer.dnsDomains ?? []) peerDomains.add(domain);
+			if (peerLocalProxy) {
+				for (const domain of peerLocalProxy.domains) peerDomains.add(domain);
+			}
+		}
+		if (network.homeSubnet && !ownCidrs.has(network.homeSubnet) && !corpPeerCidrs.has(network.homeSubnet)) {
+			generalTailscaleCidrs.add(network.homeSubnet);
+		}
+	}
+
+	const hasHgjGroup = !preferTailnetRoutes && (corpPeerCidrs.size > 0 || peerDomains.size > 0);
+	if (hasHgjGroup) {
+		template.outbounds.push({
+			tag: 'HGJ',
+			type: 'selector',
+			outbounds: [endpointTag, 'direct'],
+			default: endpointTag,
+			interrupt_exist_connections: true,
 		});
 	}
 
@@ -125,9 +164,9 @@ function applyTailscaleConfiguration(
 		}
 	}
 
-	let fakeIpServerTag: string | undefined;
+	const existingFakeIp = servers.find((server: any) => server?.type === 'fakeip' && server.tag);
+	let fakeIpServerTag: string | undefined = existingFakeIp?.tag;
 	if (hasLocalProxyDomains && localProxy) {
-		const existingFakeIp = servers.find((server: any) => server?.type === 'fakeip' && server.tag);
 		if (existingFakeIp) {
 			existingFakeIp.inet4_range = localProxy.fakeIpRange;
 			fakeIpServerTag = existingFakeIp.tag;
@@ -137,6 +176,7 @@ function applyTailscaleConfiguration(
 		}
 	}
 
+	const useExitNodeHgjDomains = Boolean(hasHgjGroup && device.exitNode && peerDomains.size > 0);
 	const dnsRules: any[] = [];
 	if (localProxy && localProxy.processPathRegex.length > 0 && internalDnsTag) {
 		dnsRules.push({ process_path_regex: localProxy.processPathRegex, action: 'route', server: internalDnsTag });
@@ -149,6 +189,15 @@ function applyTailscaleConfiguration(
 	}
 	if (device.dnsDomains && device.dnsDomains.length > 0 && internalDnsTag) {
 		dnsRules.push({ domain_suffix: device.dnsDomains, action: 'route', server: internalDnsTag });
+	}
+	if (useExitNodeHgjDomains && fakeIpServerTag) {
+		dnsRules.push({
+			domain_suffix: [...peerDomains],
+			query_type: ['A', 'AAAA'],
+			action: 'route',
+			server: fakeIpServerTag,
+			rewrite_ttl: 1,
+		});
 	}
 	dnsRules.push({ preferred_by: tailscaleDnsTag, action: 'route', server: tailscaleDnsTag });
 	(dns.rules ??= []).unshift(...dnsRules);
@@ -177,44 +226,27 @@ function applyTailscaleConfiguration(
 		routeRules.push({ ip_cidr: device.advertiseRoutes, outbound: 'direct' });
 	}
 
-	const subnet = isAdmiral ? tailscaleConfig.admiralSubnet : tailscaleConfig.homeSubnet;
+	const subnet = network.homeSubnet;
 	const advertisesSubnet = Boolean(subnet && device.advertiseRoutes?.includes(subnet));
-	if (subnet && !advertisesSubnet && !isAdmiral && tailscaleConfig.homeWifiSsid) {
+	if (subnet && !advertisesSubnet && !preferTailnetRoutes && network.homeWifiSsid) {
 		routeRules.push({
 			type: 'logical',
 			mode: 'and',
-			rules: [{ ip_cidr: subnet }, { wifi_ssid: tailscaleConfig.homeWifiSsid }],
+			rules: [{ ip_cidr: subnet }, { wifi_ssid: network.homeWifiSsid }],
 			outbound: 'direct',
 		});
 	}
 
-	if (isAdmiral) {
+	if (preferTailnetRoutes) {
 		routeRules.push({ preferred_by: endpointTag, action: 'route', outbound: endpointTag });
 		if (subnet && !advertisesSubnet) {
 			routeRules.push({ ip_cidr: subnet, outbound: endpointTag });
 		}
 	} else {
-		const ownCidrs = new Set(advertiseRoutes);
-		const peerCidrs = new Set<string>(['100.64.0.0/10', 'fd7a:115c:a1e0::/48']);
-		const peerDomains = new Set<string>();
-		for (const peer of tailscaleConfig.devices) {
-			if (!peer.tailscaleEnabled || peer.slug === device.slug) continue;
-			for (const cidr of peer.advertiseRoutes ?? []) {
-				if (!ownCidrs.has(cidr)) peerCidrs.add(cidr);
-			}
-			const peerLocalProxy = peer.localProxy?.enabled ? peer.localProxy : undefined;
-			if (peerLocalProxy && peerLocalProxy.domains.length > 0 && peerLocalProxy.fakeIpRange && !ownCidrs.has(peerLocalProxy.fakeIpRange)) {
-				peerCidrs.add(peerLocalProxy.fakeIpRange);
-			}
-			for (const domain of peer.dnsDomains ?? []) peerDomains.add(domain);
-			if (peerLocalProxy) {
-				for (const domain of peerLocalProxy.domains) peerDomains.add(domain);
-			}
-		}
-		if (subnet && !ownCidrs.has(subnet)) peerCidrs.add(subnet);
-
 		routeRules.push({ domain_suffix: ['.ts.net'], outbound: endpointTag });
-		if (peerDomains.size > 0) {
+		if (useExitNodeHgjDomains) {
+			routeRules.push({ domain_suffix: [...peerDomains], outbound: 'HGJ' });
+		} else if (peerDomains.size > 0) {
 			routeRules.push({
 				domain_suffix: [...peerDomains],
 				action: 'resolve',
@@ -222,7 +254,10 @@ function applyTailscaleConfiguration(
 				strategy: 'prefer_ipv4',
 			});
 		}
-		routeRules.push({ ip_cidr: [...peerCidrs], outbound: endpointTag });
+		if (corpPeerCidrs.size > 0) {
+			routeRules.push({ ip_cidr: [...corpPeerCidrs], outbound: 'HGJ' });
+		}
+		routeRules.push({ ip_cidr: [...generalTailscaleCidrs], outbound: endpointTag });
 	}
 
 	const firstRoutingRule = template.route.rules.findIndex(
@@ -232,16 +267,15 @@ function applyTailscaleConfiguration(
 	template.route.rules.splice(routeIndex, 0, ...routeRules);
 }
 
-export async function handleSingBox(env: Env, deviceSlug?: string, isAdmiral = false): Promise<Response> {
-	const config = await loadConfig(env);
+export async function handleSingBox(config: AppConfig, deviceSlug?: string, user?: TailscaleUser): Promise<Response> {
+	const network = user ?? config.tailscaleConfig;
 	let device: SingBoxDeviceProfile | undefined;
 	if (deviceSlug) {
-		if (isAdmiral) {
+		device = network.devices.find((item) => item.slug === deviceSlug);
+		if (!device && user?.allowUnlistedDevices) {
 			device = { slug: deviceSlug, hostname: deviceSlug, tailscaleEnabled: true };
-		} else {
-			device = config.tailscaleConfig.devices.find((item) => item.slug === deviceSlug);
-			if (!device) return new Response('Not Found', { status: 404 });
 		}
+		if (!device) return new Response('Not Found', { status: 404 });
 	}
 
 	const proxies = await parseConfig(config.providers, config.extraNodes);
@@ -250,11 +284,11 @@ export async function handleSingBox(env: Env, deviceSlug?: string, isAdmiral = f
 	if (device?.isRouter) applyRouterConfiguration(template);
 	if (device?.lockApiToLocalhost) applyApiSecurity(template);
 	if (device?.tailscaleEnabled) {
-		const tailscaleAuthKey = isAdmiral ? config.tailscaleAdmiralAuthKey : config.tailscaleAuthKey;
+		const tailscaleAuthKey = user ? user.authKey : config.tailscaleAuthKey;
 		if (!tailscaleAuthKey) {
-			return new Response(`${isAdmiral ? 'Tailscale Admiral Auth Key' : 'Tailscale Auth Key'} is not configured`, { status: 500 });
+			return new Response('Tailscale Auth Key is not configured', { status: 500 });
 		}
-		applyTailscaleConfiguration(template, device, config.tailscaleConfig, tailscaleAuthKey, isAdmiral);
+		applyTailscaleConfiguration(template, device, network, tailscaleAuthKey, user?.preferTailnetRoutes ?? false);
 	}
 
 	const outboundTags = ['direct'];

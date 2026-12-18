@@ -1,13 +1,101 @@
 import { useState } from 'react';
-import type { LocalProxyConfig, SingBoxDeviceProfile, TailscaleConfig } from './types';
+import type { LocalProxyConfig, SingBoxDeviceProfile, TailscaleConfig, TailscaleNetwork, TailscaleUser } from './types';
 
 interface Props {
 	authKey: string;
-	admiralAuthKey: string;
 	tailscaleConfig: TailscaleConfig;
 	onAuthKeyChange: (value: string) => void;
-	onAdmiralAuthKeyChange: (value: string) => void;
 	onTailscaleConfigChange: (value: TailscaleConfig) => void;
+}
+
+export function TailscaleEditor({ authKey, tailscaleConfig, onAuthKeyChange, onTailscaleConfigChange }: Props) {
+	const [selectedIndex, setSelectedIndex] = useState(-1);
+	const { users } = tailscaleConfig;
+	const user = users[selectedIndex];
+
+	function addUser() {
+		onTailscaleConfigChange({
+			...tailscaleConfig,
+			users: [...users, {
+				name: `用户 ${users.length + 1}`,
+				subscriptionPath: `/sing-box/${crypto.randomUUID()}`,
+				authKey: '',
+				homeSubnet: '',
+				homeWifiSsid: '',
+				devices: [],
+				allowUnlistedDevices: false,
+				preferTailnetRoutes: false,
+			}],
+		});
+		setSelectedIndex(users.length);
+	}
+
+	function updateUser(changes: Partial<TailscaleUser>) {
+		onTailscaleConfigChange({
+			...tailscaleConfig,
+			users: users.map((item, index) => index === selectedIndex ? { ...item, ...changes } : item),
+		});
+	}
+
+	return (
+		<div className="tailscale-editor">
+			<section className="ts-section">
+				<div className="ts-section-head">
+					<h2>用户</h2>
+					<button className="secondary" type="button" onClick={addUser}>新增用户</button>
+				</div>
+				<div className="ts-field">
+					<label htmlFor="tailscale-user">当前用户</label>
+					<select id="tailscale-user" className="field" value={user ? selectedIndex : -1} onChange={(event) => setSelectedIndex(Number(event.target.value))}>
+						<option value={-1}>默认用户</option>
+						{users.map((item, index) => <option key={index} value={index}>{item.name || '未命名用户'}</option>)}
+					</select>
+				</div>
+				{user && (
+					<div className="tailscale-user-settings">
+						<div className="ts-grid-2">
+							<div className="ts-field">
+								<label htmlFor="tailscale-user-name">用户名称</label>
+								<input id="tailscale-user-name" className="field" value={user.name} onChange={(event) => updateUser({ name: event.target.value })} />
+							</div>
+							<div className="ts-field">
+								<label htmlFor="tailscale-user-path">订阅前缀</label>
+								<input
+									id="tailscale-user-path"
+									className="field"
+									spellCheck={false}
+									autoCapitalize="none"
+									autoComplete="off"
+									value={user.subscriptionPath}
+									onChange={(event) => updateUser({ subscriptionPath: event.target.value })}
+								/>
+							</div>
+						</div>
+						<label className="checkbox-pill">
+							<input type="checkbox" checked={user.allowUnlistedDevices} onChange={(event) => updateUser({ allowUnlistedDevices: event.target.checked })} />
+							允许未登记的设备使用该前缀订阅
+						</label>
+						<label className="checkbox-pill">
+							<input type="checkbox" checked={user.preferTailnetRoutes} onChange={(event) => updateUser({ preferTailnetRoutes: event.target.checked })} />
+							按 Tailscale 路由表匹配流量
+						</label>
+						<button className="remove-button" type="button" onClick={() => {
+							onTailscaleConfigChange({ ...tailscaleConfig, users: users.filter((_, index) => index !== selectedIndex) });
+							setSelectedIndex(-1);
+						}}>删除用户</button>
+					</div>
+				)}
+			</section>
+			<TailscaleNetworkEditor
+				key={selectedIndex}
+				authKey={user ? user.authKey : authKey}
+				network={user ?? tailscaleConfig}
+				preferTailnetRoutes={user?.preferTailnetRoutes ?? false}
+				onAuthKeyChange={user ? (value) => updateUser({ authKey: value }) : onAuthKeyChange}
+				onNetworkChange={(changes) => user ? updateUser(changes) : onTailscaleConfigChange({ ...tailscaleConfig, ...changes })}
+			/>
+		</div>
+	);
 }
 
 function linesToArray(text: string): string[] {
@@ -30,54 +118,54 @@ function createDefaultLocalProxy(): LocalProxyConfig {
 	};
 }
 
-export function TailscaleEditor({
+function TailscaleNetworkEditor({
 	authKey,
-	admiralAuthKey,
-	tailscaleConfig,
+	network,
+	preferTailnetRoutes,
 	onAuthKeyChange,
-	onAdmiralAuthKeyChange,
-	onTailscaleConfigChange,
-}: Props) {
+	onNetworkChange,
+}: {
+	authKey: string;
+	network: TailscaleNetwork;
+	preferTailnetRoutes: boolean;
+	onAuthKeyChange: (value: string) => void;
+	onNetworkChange: (changes: Partial<TailscaleNetwork>) => void;
+}) {
 	const [authKeyVisible, setAuthKeyVisible] = useState(false);
-	const [admiralKeyVisible, setAdmiralKeyVisible] = useState(false);
 	const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
 
-	function updateTop(changes: Partial<TailscaleConfig>) {
-		onTailscaleConfigChange({ ...tailscaleConfig, ...changes });
-	}
-
 	function updateDevice(index: number, changes: Partial<SingBoxDeviceProfile>) {
-		const devices = tailscaleConfig.devices.map((device, i) => (i === index ? { ...device, ...changes } : device));
-		updateTop({ devices });
+		const devices = network.devices.map((device, i) => (i === index ? { ...device, ...changes } : device));
+		onNetworkChange({ devices });
 	}
 
 	function updateLocalProxy(index: number, changes: Partial<LocalProxyConfig>) {
-		const current = tailscaleConfig.devices[index]?.localProxy ?? createDefaultLocalProxy();
+		const current = network.devices[index]?.localProxy ?? createDefaultLocalProxy();
 		updateDevice(index, { localProxy: { ...current, ...changes } });
 	}
 
 	function addDevice() {
-		const baseSlug = `device-${tailscaleConfig.devices.length + 1}`;
+		const baseSlug = `device-${network.devices.length + 1}`;
 		const next: SingBoxDeviceProfile = {
 			slug: baseSlug,
 			hostname: baseSlug,
 			tailscaleEnabled: true,
 		};
-		updateTop({ devices: [...tailscaleConfig.devices, next] });
+		onNetworkChange({ devices: [...network.devices, next] });
 		setExpandedSlug(baseSlug);
 	}
 
 	function removeDevice(index: number) {
-		updateTop({ devices: tailscaleConfig.devices.filter((_, i) => i !== index) });
+		onNetworkChange({ devices: network.devices.filter((_, i) => i !== index) });
 	}
 
 	return (
-		<div className="tailscale-editor">
+		<>
 			<section className="ts-section">
-				<h2>Auth Keys</h2>
+				<h2>Auth Key</h2>
 				<div className="secret-fields">
 					<div className="secret-field">
-						<label htmlFor="tailscale-auth-key">默认 Auth key</label>
+						<label htmlFor="tailscale-auth-key">Tailscale Auth Key</label>
 						<div className="secret-input">
 							<input
 								id="tailscale-auth-key"
@@ -97,37 +185,14 @@ export function TailscaleEditor({
 								{authKeyVisible ? '隐藏' : '显示'}
 							</button>
 						</div>
-						<p className="field-help">用于设备列表下所有启用 Tailscale 的设备。</p>
-					</div>
-					<div className="secret-field">
-						<label htmlFor="tailscale-admiral-auth-key">Admiral Auth key</label>
-						<div className="secret-input">
-							<input
-								id="tailscale-admiral-auth-key"
-								className="field"
-								type={admiralKeyVisible ? 'text' : 'password'}
-								autoComplete="off"
-								spellCheck={false}
-								value={admiralAuthKey}
-								onChange={(event) => onAdmiralAuthKeyChange(event.target.value)}
-							/>
-							<button
-								className="text-button reveal-button"
-								type="button"
-								aria-pressed={admiralKeyVisible}
-								onClick={() => setAdmiralKeyVisible((current) => !current)}
-							>
-								{admiralKeyVisible ? '隐藏' : '显示'}
-							</button>
-						</div>
-						<p className="field-help">仅用于 <code>/sing-box/admiralxs/*</code> 设备配置。</p>
+						<p className="field-help">用于当前用户下启用 Tailscale 的设备。</p>
 					</div>
 				</div>
 			</section>
 
 			<section className="ts-section">
 				<h2>网络基础参数</h2>
-				<div className="ts-grid-3">
+				<div className="ts-grid-2">
 					<div className="ts-field">
 						<label htmlFor="ts-home-subnet">家庭内网网段</label>
 						<input
@@ -135,35 +200,27 @@ export function TailscaleEditor({
 							className="field"
 							spellCheck={false}
 							placeholder="10.1.1.0/24"
-							value={tailscaleConfig.homeSubnet}
-							onChange={(event) => updateTop({ homeSubnet: event.target.value })}
+							value={network.homeSubnet}
+							onChange={(event) => onNetworkChange({ homeSubnet: event.target.value })}
 						/>
 					</div>
-					<div className="ts-field">
-						<label htmlFor="ts-home-wifi">家庭直连 Wi-Fi SSID</label>
-						<input
-							id="ts-home-wifi"
-							className="field"
-							spellCheck={false}
-							placeholder="Eloxt"
-							value={tailscaleConfig.homeWifiSsid}
-							onChange={(event) => updateTop({ homeWifiSsid: event.target.value })}
-						/>
-					</div>
-					<div className="ts-field">
-						<label htmlFor="ts-admiral-subnet">Admiral 内网网段</label>
-						<input
-							id="ts-admiral-subnet"
-							className="field"
-							spellCheck={false}
-							placeholder="10.0.0.0/24"
-							value={tailscaleConfig.admiralSubnet}
-							onChange={(event) => updateTop({ admiralSubnet: event.target.value })}
-						/>
-					</div>
+					{!preferTailnetRoutes && (
+						<div className="ts-field">
+							<label htmlFor="ts-home-wifi">家庭直连 Wi-Fi SSID</label>
+							<input
+								id="ts-home-wifi"
+								className="field"
+								spellCheck={false}
+								placeholder="Eloxt"
+								value={network.homeWifiSsid}
+								onChange={(event) => onNetworkChange({ homeWifiSsid: event.target.value })}
+							/>
+						</div>
+					)}
 				</div>
 				<p className="field-help">
-					设备若自身广播了家庭内网网段（如 <code>wrt</code>），会自动将其直连防回环；其他设备连入家庭 Wi-Fi 时直连、在外网时经 Tailscale 访问。
+					设备会直连自己广播的网段，避免流量回环。
+					{!preferTailnetRoutes && '其他设备连入配置的家庭 Wi-Fi 时直连家庭内网，在外网时经 Tailscale 访问。'}
 				</p>
 			</section>
 
@@ -172,25 +229,30 @@ export function TailscaleEditor({
 					<div>
 						<h2>设备能力配置</h2>
 						<p className="field-help" style={{ marginTop: 4 }}>
-							每台设备对应订阅路径 <code>/sing-box/&lt;uuid&gt;/&lt;路径&gt;</code>，所有能力（路由模式、Subnet Route、内网 DNS、本地代理网关）均可按需自由组合。
+							在当前用户的订阅前缀后追加 <code>/&lt;设备路径&gt;</code>，即可获取该设备的配置。
 						</p>
 					</div>
 					<button className="secondary" type="button" onClick={addDevice}>新增设备</button>
 				</div>
 
 				<div className="device-list">
-					{tailscaleConfig.devices.map((device, index) => {
+					{network.devices.map((device, index) => {
 						const expanded = expandedSlug === device.slug;
 						const localProxy = device.localProxy;
 						const proxyEnabled = Boolean(localProxy?.enabled);
 						const badges: string[] = [];
 						if (device.isRouter) badges.push('路由');
+						if (device.advertiseExitNode) badges.push('Exit Node');
+						if (device.exitNode) badges.push(`Exit → ${device.exitNode}`);
 						if (device.advertiseRoutes && device.advertiseRoutes.filter(Boolean).length > 0) {
 							badges.push(`Subnet (${device.advertiseRoutes.filter(Boolean).length})`);
 						}
 						if (device.dnsDomains && device.dnsDomains.filter(Boolean).length > 0) badges.push('内网 DNS');
 						if (proxyEnabled) badges.push(`本地代理 :${localProxy?.port}`);
 						if (device.lockApiToLocalhost) badges.push('面板锁本机');
+						const exitNodeCandidates = network.devices.filter(
+							(peer) => peer.tailscaleEnabled && peer.advertiseExitNode && peer.slug !== device.slug,
+						);
 
 						return (
 							<div key={index} className="device-card">
@@ -255,6 +317,21 @@ export function TailscaleEditor({
 												/>
 												<span>启用 Tailscale</span>
 											</label>
+											{device.tailscaleEnabled && (
+												<label className="checkbox-pill">
+													<input
+														type="checkbox"
+														checked={Boolean(device.advertiseExitNode)}
+														onChange={(event) =>
+															updateDevice(index, {
+																advertiseExitNode: event.target.checked,
+																...(event.target.checked ? { exitNode: '' } : {}),
+															})
+														}
+													/>
+													<span>作为 Exit Node（advertise_exit_node）</span>
+												</label>
+											)}
 											<label className="checkbox-pill">
 												<input
 													type="checkbox"
@@ -275,6 +352,33 @@ export function TailscaleEditor({
 
 										{device.tailscaleEnabled && (
 											<>
+												{!device.advertiseExitNode && (
+													<div className="ts-field">
+														<label>指定 Exit Node（可选，用于 HGJ 分组走公司出口）</label>
+														<select
+															className="field"
+															value={device.exitNode ?? ''}
+															onChange={(event) => updateDevice(index, { exitNode: event.target.value })}
+														>
+															<option value="">不使用 Exit Node</option>
+															{exitNodeCandidates.map((peer) => {
+																const peerNodeName = `${peer.hostname}-sing-box`;
+																return (
+																	<option key={peer.slug} value={peerNodeName}>
+																		/{peer.slug} ({peerNodeName})
+																	</option>
+																);
+															})}
+															{device.exitNode &&
+																!exitNodeCandidates.some((peer) => `${peer.hostname}-sing-box` === device.exitNode) && (
+																	<option value={device.exitNode}>{device.exitNode}（自定义）</option>
+																)}
+														</select>
+														<p className="field-help">
+															先在网关设备（如 <code>/mini</code>）勾选「作为 Exit Node」并在 Tailscale 控制台批准，再在此选择；选中后所有公司域名自动走 <code>HGJ</code> 分组（默认 <code>tailscale</code>，<code>mini</code> 离线切 <code>direct</code> 且不卡 DNS），日常公网仍走本地分流。
+														</p>
+													</div>
+												)}
 												<div className="ts-grid-2">
 													<div className="ts-field">
 														<label>广播网段（advertise_routes，每行一个 CIDR）</label>
@@ -415,6 +519,6 @@ export function TailscaleEditor({
 					})}
 				</div>
 			</section>
-		</div>
+		</>
 	);
 }

@@ -1,11 +1,12 @@
+import type { SubscriptionPaths } from '../shared/subscription-paths';
+import type { TailscaleConfig } from '../shared/tailscale';
+
+export type { LocalProxyConfig, SingBoxDeviceProfile, TailscaleConfig, TailscaleNetwork, TailscaleUser } from '../shared/tailscale';
+
 export interface Env {
 	ASSETS: Fetcher;
 	DB: D1Database;
 	ADMIN_PASSWORD?: string;
-	DAE_GEOSITE_FILE?: string;
-	DAE_GEOIP_FILE?: string;
-	DAE_BLOCK_TAGS?: string;
-	DAE_DIRECT_TAGS?: string;
 }
 
 export interface ProviderConfig {
@@ -16,40 +17,11 @@ export interface ProviderConfig {
 	addFlag?: boolean;
 }
 
-export interface LocalProxyConfig {
-	enabled: boolean;
-	tag: string;
-	port: number;
-	fakeIpRange: string;
-	processPathRegex: string[];
-	domains: string[];
-	cidrs: string[];
-}
-
-export interface SingBoxDeviceProfile {
-	slug: string;
-	hostname: string;
-	tailscaleEnabled: boolean;
-	isRouter?: boolean;
-	lockApiToLocalhost?: boolean;
-	advertiseRoutes?: string[];
-	dnsDomains?: string[];
-	dnsServer?: string;
-	localProxy?: LocalProxyConfig;
-}
-
-export interface TailscaleConfig {
-	homeSubnet: string;
-	homeWifiSsid: string;
-	admiralSubnet: string;
-	devices: SingBoxDeviceProfile[];
-}
-
 export interface AppConfig {
+	subscriptionPaths: SubscriptionPaths;
 	providers: ProviderConfig[];
 	extraNodes: string;
 	tailscaleAuthKey: string;
-	tailscaleAdmiralAuthKey: string;
 	tailscaleConfig: TailscaleConfig;
 	clashTemplate: string;
 	singBoxTemplate: string;

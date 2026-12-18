@@ -17,10 +17,10 @@
 * { box-sizing: border-box; }
 html { background: var(--canvas); }
 body { margin: 0; background: var(--canvas); color: var(--ink); font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
-button, input, textarea { font: inherit; }
+button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; color: var(--ink-tertiary); }
-button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 .loading { min-height: 100vh; background: linear-gradient(100deg, #fff 30%, var(--fill) 50%, #fff 70%); background-size: 240% 100%; animation: loading 1.4s ease infinite; }
 .wordmark { display: flex; align-items: baseline; gap: 9px; letter-spacing: -.02em; }
@@ -149,6 +149,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 .ts-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .ts-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .ts-field label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 500; color: var(--ink-secondary); }
+.tailscale-user-settings { display: grid; justify-items: start; gap: 14px; margin-top: 18px; }
+.tailscale-user-settings > .ts-grid-2 { width: 100%; }
 .mono-textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; }
 .device-list { display: flex; flex-direction: column; gap: 12px; }
 .device-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; }

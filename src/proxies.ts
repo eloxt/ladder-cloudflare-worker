@@ -105,25 +105,22 @@ async function loadProviderNodes(provider: ProviderConfig): Promise<ProviderResu
 	};
 }
 
-export async function parseConfig(providerConfigs: ProviderConfig[], extraNodes: string, addExtra = true, addSeparators = true): Promise<ProxyNode[]> {
+export async function parseConfig(providerConfigs: ProviderConfig[], extraNodes: string): Promise<ProxyNode[]> {
 	const proxies: ProxyNode[] = [];
 
-	if (addExtra) {
-		if (extraNodes.trim()) {
-			const extraConfig = YAML.load(extraNodes) as { proxies?: ProxyNode[] };
-			for (const node of extraConfig.proxies || []) {
-				node.name = countryFlag(node.name) + ' ' + node.name;
-				proxies.push(node);
-			}
+	if (extraNodes.trim()) {
+		const extraConfig = YAML.load(extraNodes) as { proxies?: ProxyNode[] };
+		for (const node of extraConfig.proxies || []) {
+			node.name = countryFlag(node.name) + ' ' + node.name;
+			proxies.push(node);
 		}
-
-		if (addSeparators) proxies.push(createSeparator('---自建节点---'));
 	}
+	proxies.push(createSeparator('---自建节点---'));
 
 	const providerResults = await Promise.all(providerConfigs.filter((provider) => provider.enabled).map(loadProviderNodes));
 	for (const group of providerResults.filter((group) => group.nodes.length > 0)) {
 		proxies.push(...group.nodes);
-		if (addSeparators) proxies.push(createSeparator(buildProviderSeparatorName(group.name, group.subscriptionUserinfo)));
+		proxies.push(createSeparator(buildProviderSeparatorName(group.name, group.subscriptionUserinfo)));
 	}
 
 	return proxies;

@@ -1,6 +1,1 @@
 ADMIN_PASSWORD="replace-with-a-long-random-password"
-# Optional extra dae rules. The default routing follows the sing-box template.
-# DAE_GEOSITE_FILE="surge-geosite.dat"
-# DAE_GEOIP_FILE="surge-geoip.dat"
-# DAE_BLOCK_TAGS="reject,ip-reject,non-ip-reject,reject-extra,reject-drop,reject-no-drop,reject-url-regex,my-reject"
-# DAE_DIRECT_TAGS="direct,domestic,non-ip-domestic,lan,my-direct"

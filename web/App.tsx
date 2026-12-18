@@ -1,13 +1,15 @@
 import { FormEvent, lazy, Suspense, useEffect, useState } from 'react';
+import { subscriptionPathLabels, type SubscriptionPaths } from '../shared/subscription-paths';
 import { ApiError, requestJson } from './api';
 import { ProviderEditor } from './ProviderEditor';
 import { TailscaleEditor } from './TailscaleEditor';
 import type { AppConfig } from './types';
 
-type Panel = 'providers' | 'nodes' | 'tailscale' | 'templates';
+type Panel = 'providers' | 'paths' | 'nodes' | 'tailscale' | 'templates';
 type Template = 'clash' | 'singbox';
 
 const CodeEditor = lazy(() => import('./CodeEditor').then((module) => ({ default: module.CodeEditor })));
+const subscriptionPathFields = Object.keys(subscriptionPathLabels) as (keyof SubscriptionPaths)[];
 
 export default function App() {
 	const [config, setConfig] = useState<AppConfig | null>(null);
@@ -21,7 +23,7 @@ export default function App() {
 	const [toast, setToast] = useState('');
 
 	useEffect(() => {
-		requestJson<AppConfig>('/admin/api/config')
+		requestJson<AppConfig>('config')
 			.then((data) => setConfig(data))
 			.catch((error) => {
 				setConfig(null);
@@ -57,12 +59,12 @@ export default function App() {
 			setLoggingIn(true);
 			const form = new FormData(event.currentTarget);
 			try {
-				await requestJson('/admin/api/login', {
+				await requestJson('login', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({ password: form.get('password') }),
 				});
-				setConfig(await requestJson<AppConfig>('/admin/api/config'));
+				setConfig(await requestJson<AppConfig>('config'));
 			} catch (error) {
 				setLoginError(error instanceof Error ? error.message : '登录失败');
 			} finally {
@@ -96,7 +98,7 @@ export default function App() {
 		if (!config) return;
 		setSaving(true);
 		try {
-			const saved = await requestJson<AppConfig>('/admin/api/config', {
+			const saved = await requestJson<AppConfig>('config', {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(config),
@@ -118,7 +120,7 @@ export default function App() {
 	}
 
 	async function logout() {
-		await requestJson('/admin/api/logout', { method: 'POST' });
+		await requestJson('logout', { method: 'POST' });
 		setConfig(null);
 		setDirty(false);
 	}
@@ -136,6 +138,7 @@ export default function App() {
 				<nav className="nav" aria-label="配置分类">
 					<p className="nav-label">配置</p>
 					<button className={panel === 'providers' ? 'active' : ''} type="button" onClick={() => setPanel('providers')}>订阅管理</button>
+					<button className={panel === 'paths' ? 'active' : ''} type="button" onClick={() => setPanel('paths')}>访问路径</button>
 					<button className={panel === 'nodes' ? 'active' : ''} type="button" onClick={() => setPanel('nodes')}>自建节点</button>
 					<button className={panel === 'tailscale' ? 'active' : ''} type="button" onClick={() => setPanel('tailscale')}>Tailscale</button>
 					<button className={panel === 'templates' ? 'active' : ''} type="button" onClick={() => setPanel('templates')}>模板配置</button>
@@ -146,6 +149,31 @@ export default function App() {
 							<h1>订阅管理</h1>
 							<p className="lead">管理用于聚合节点的 Clash Provider。列表顺序即输出顺序。</p>
 							<ProviderEditor providers={config.providers} onChange={(providers) => update({ providers })} />
+						</div>
+					)}
+					{panel === 'paths' && (
+						<div>
+							<h1>访问路径</h1>
+							<p className="lead">填写以 / 开头的路径。保存后新地址立即生效，请同步更新客户端的订阅地址。</p>
+							<div className="ts-grid-2">
+								{subscriptionPathFields.map((key) => (
+									<div key={key} className="ts-field">
+										<label htmlFor={`subscription-path-${key}`}>{subscriptionPathLabels[key]}</label>
+										<input
+											id={`subscription-path-${key}`}
+											className="field"
+											value={config.subscriptionPaths[key]}
+											autoComplete="off"
+											autoCapitalize="none"
+											spellCheck={false}
+											onChange={(event) => update({
+												subscriptionPaths: { ...config.subscriptionPaths, [key]: event.target.value },
+											})}
+										/>
+										{key === 'singBox' && <p className="field-help">默认用户的设备地址需追加 /&lt;设备路径&gt;。</p>}
+									</div>
+								))}
+							</div>
 						</div>
 					)}
 					{panel === 'nodes' && (
@@ -159,13 +187,11 @@ export default function App() {
 					{panel === 'tailscale' && (
 						<div>
 							<h1>Tailscale</h1>
-							<p className="lead">管理 Tailnet Auth key、通用网段与各设备的能力配置（Subnet Route、路由模式、内网 DNS 与本地代理网关）。</p>
+							<p className="lead">为每个用户配置独立的订阅前缀、Auth Key、内网网段和设备。</p>
 							<TailscaleEditor
 								authKey={config.tailscaleAuthKey}
-								admiralAuthKey={config.tailscaleAdmiralAuthKey}
 								tailscaleConfig={config.tailscaleConfig}
 								onAuthKeyChange={(tailscaleAuthKey) => update({ tailscaleAuthKey })}
-								onAdmiralAuthKeyChange={(tailscaleAdmiralAuthKey) => update({ tailscaleAdmiralAuthKey })}
 								onTailscaleConfigChange={(tailscaleConfig) => update({ tailscaleConfig })}
 							/>
 						</div>
